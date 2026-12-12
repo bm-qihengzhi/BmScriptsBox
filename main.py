@@ -39,7 +39,7 @@ def _fatal(message: str):
         pass
     try:
         ctypes.windll.user32.MessageBoxW(
-            0, message, '不忙脚本盒子 - 启动失败', 0x10)
+            0, message, '不忙盒子 - 启动失败', 0x10)
     except Exception:
         pass
     sys.exit(1)
@@ -140,7 +140,7 @@ def _ensure_runtime_clean():
             '检测到旧版本的运行环境残留，需要管理员权限才能清理。\n\n'
             '请右键本程序选择「以管理员身份运行」再试一次，'
             '或卸载后重新安装。',
-            '不忙脚本盒子 - 更新未完成', 0x10)
+            '不忙盒子 - 更新未完成', 0x10)
         sys.exit(1)
     sys.exit(0)
 

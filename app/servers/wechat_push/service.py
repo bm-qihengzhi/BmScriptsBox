@@ -25,7 +25,7 @@ BIND_TIMEOUT = 180
 
 # 绑定成功后回推给对方的固定提示
 BIND_OK_TEXT = (
-    '[不忙脚本盒子] 连接成功\n'
+    '[不忙盒子] 连接成功\n'
     '本微信号已绑定为定时任务推送收件人。\n'
     '之后定时任务的执行结果会推送到这里；如需更换收件人，请在电脑端重新扫码绑定。'
 )
@@ -537,7 +537,7 @@ def _format_task_message(task, status, code, msg, duration_ms):
         st += ' (code=%s)' % code
     when = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
     lines = [
-        '[不忙脚本盒子] 定时任务通知',
+        '[不忙盒子] 定时任务通知',
         '任务：%s' % name,
         '状态：%s' % st,
         '时间：%s' % when,

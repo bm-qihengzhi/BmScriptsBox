@@ -6,6 +6,7 @@ SPDX-License-Identifier: LicenseRef-Commons-Clause
 """
 import json
 import os
+import shutil
 import tempfile
 import threading
 import time
@@ -15,14 +16,18 @@ from typing import Dict, List, Optional
 from app.data.toml_schemas import ContextMenuConfig
 from app.utils import BmError, BmTools, BM_LOG
 
-# 容器父项名称（一级菜单）
-_CONTAINER_NAME = "不忙脚本盒子"
+# 容器父项名称（一级菜单）；产品中文名从「不忙脚本盒子」改为「不忙盒子」
+CONTAINER_NAME = "不忙盒子"
+# 历史名称：老版本生成的数据用它，迁移时按精确匹配改名
+_LEGACY_CONTAINER_NAMES = ("不忙脚本盒子",)
+_CONTAINER_NAME = CONTAINER_NAME
 
 # 支持的右键目标类型（顺序固定）
 _ALL_TARGETS = ["files", "directory", "background"]
 
 # 当前配置结构版本；升级时用于驱动迁移
-_SCHEMA_VERSION = 2
+# 3：一级容器由「不忙脚本盒子」更名为「不忙盒子」，并同步子项 father
+_SCHEMA_VERSION = 3
 
 # 跨实例共享的配置读写锁（ContextManager 会被频繁新建）
 _CONFIG_LOCK = threading.RLock()
@@ -62,15 +67,16 @@ class ContextManager:
                     BM_LOG.critical(f"跳过菜单结构迁移（配置不可读）: {e}")
                     return
                 if self._migrate_config(config):
+                    self._backup_once()
                     self._atomic_write(config)
             except Exception as e:
                 BM_LOG.error(f"Error ensuring config file: {e}")
 
     def _migrate_config(self, config: Dict) -> bool:
-        """按 schemaVersion 迁移配置结构；发生变更返回 True。
+        """按 schemaVersion 迁移配置；发生变更返回 True。
 
-        历史结构：三个同名父项，各绑定单个 target。
-        目标结构：单一父项（target 为并集），子项各自携带 target。
+        1 → 2：历史结构（多个同名父项，各绑定单个 target）合并为单一容器
+        2 → 3：容器名「不忙脚本盒子」→「不忙盒子」，同步子项 father
         """
         version = config.get("schemaVersion", 1)
         if not isinstance(version, int):
@@ -78,8 +84,24 @@ class ContextManager:
         if version >= _SCHEMA_VERSION:
             return False
 
+        if version < 2:
+            self._migrate_merge_containers(config)
+        if version < 3:
+            self._migrate_rename_container(config)
+
+        config["schemaVersion"] = _SCHEMA_VERSION
+        return True
+
+    @staticmethod
+    def _is_container(menu: Dict) -> bool:
+        """一级容器：level 1 且名字是当前名或历史名"""
+        names = _LEGACY_CONTAINER_NAMES + (CONTAINER_NAME,)
+        return menu.get("level") == 1 and menu.get("name") in names
+
+    def _migrate_merge_containers(self, config: Dict):
+        """v1 → v2：把多个同名父项合并成一个，target 取并集，子项去重"""
         menu_items = config.setdefault("menuItems", [])
-        containers = [m for m in menu_items if m.get("name") == _CONTAINER_NAME]
+        containers = [m for m in menu_items if self._is_container(m)]
 
         if containers:
             base = containers[0]
@@ -110,8 +132,70 @@ class ContextManager:
             removed = {id(c) for c in containers[1:]}
             config["menuItems"] = [m for m in menu_items if id(m) not in removed]
 
-        config["schemaVersion"] = _SCHEMA_VERSION
-        return True
+    def _migrate_rename_container(self, config: Dict):
+        """v2 → v3：容器改名；新旧名并存时把旧名内容并到新名下"""
+        menu_items = config.setdefault("menuItems", [])
+        legacy = [m for m in menu_items if m.get("name") in _LEGACY_CONTAINER_NAMES]
+        if not legacy:
+            # 已经是新名（或用户自定义过名字），只修正可能残留的 father
+            self._sync_father(config)
+            return
+
+        current = next((m for m in menu_items
+                        if m.get("name") == CONTAINER_NAME
+                        and m.get("level") == 1), None)
+
+        if current is None:
+            base = legacy[0]
+            self._merge_into(base, legacy[1:])
+            base["name"] = CONTAINER_NAME
+            removed = {id(c) for c in legacy[1:]}
+        else:
+            self._merge_into(current, legacy)
+            removed = {id(c) for c in legacy}
+
+        config["menuItems"] = [m for m in menu_items if id(m) not in removed]
+        self._sync_father(config)
+
+    @staticmethod
+    def _merge_into(base: Dict, others):
+        """把 others 的 submenu 去重并入 base，target 取并集（容器需覆盖全部目标）"""
+        base.setdefault("submenu", [])
+
+        targets: List[str] = []
+        for source in [base] + list(others):
+            for target in source.get("target", []) or []:
+                if target not in targets:
+                    targets.append(target)
+        for target in _ALL_TARGETS:
+            if target not in targets:
+                targets.append(target)
+        base["target"] = ([t for t in _ALL_TARGETS if t in targets]
+                          + [t for t in targets if t not in _ALL_TARGETS])
+
+        merged: List[Dict] = list(base.get("submenu", []) or [])
+        seen = {(str(child.get("scriptId")),
+                 tuple(child.get("target", []) or [])) for child in merged}
+        for other in others:
+            for child in other.get("submenu", []) or []:
+                key = (str(child.get("scriptId")),
+                       tuple(child.get("target", []) or []))
+                if key in seen:
+                    continue
+                seen.add(key)
+                merged.append(child)
+        base["submenu"] = merged
+
+    @staticmethod
+    def _sync_father(config: Dict):
+        """把 father 指向历史名的子项改成当前名（递归整棵 submenu）"""
+        def walk(items):
+            for item in items or []:
+                if item.get("father") in _LEGACY_CONTAINER_NAMES:
+                    item["father"] = CONTAINER_NAME
+                walk(item.get("submenu") or [])
+
+        walk(config.get("menuItems") or [])
 
     def load_config(self, strict: bool = False) -> Dict:
         """加载菜单配置。
@@ -143,6 +227,15 @@ class ContextManager:
                 BM_LOG.error(f"保存菜单配置失败: {e}")
                 return False
 
+    def _backup_once(self):
+        """迁移前留一份原始配置（只保留第一次），便于回滚排查"""
+        try:
+            backup = self.config_path.with_suffix(".json.bak")
+            if not backup.exists():
+                shutil.copy2(self.config_path, backup)
+        except Exception as e:
+            BM_LOG.warning(f"备份右键菜单配置失败: {e}")
+
     def _atomic_write(self, config: Dict):
         """写同目录临时文件后原子替换，避免写入中断损坏配置"""
         self.config_path.parent.mkdir(parents=True, exist_ok=True)
@@ -171,7 +264,7 @@ class ContextManager:
 
     @staticmethod
     def _find_container(config: Dict) -> Optional[Dict]:
-        """查找唯一的容器父项（不忙脚本盒子）"""
+        """查找唯一的容器父项（见 CONTAINER_NAME）"""
         for menu in config.get("menuItems", []):
             if menu.get("name") == _CONTAINER_NAME:
                 menu.setdefault("submenu", [])

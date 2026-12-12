@@ -12,6 +12,7 @@ from xsideui import tr
 
 from app.data import ProjectGlobal
 from app.servers.context import ContextManager
+from app.servers.context.context_manager import CONTAINER_NAME
 from app.utils import BmTools
 
 
@@ -32,7 +33,7 @@ class ContextModel:
         """根据目标类型获取菜单数据（返回深拷贝，避免视图误改内存树）"""
         menu_data = []
         for menu in ProjectGlobal.MENU.get('menuItems', []):
-            if menu.get('name') == '不忙脚本盒子':
+            if menu.get('name') == CONTAINER_NAME:
                 for child in menu.get('submenu', []) or []:
                     if target in (child.get('target', []) or []):
                         menu_data.append(child)
