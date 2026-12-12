@@ -57,7 +57,7 @@ class UpdateWidget(XDialog):
     """软件更新小部件"""
     completed_single = Signal(str)
 
-    NOTES_HEIGHT = 180      # 更新内容区固定高度，避免不同版本把弹窗撑成不同高度
+    NOTES_HEIGHT = 200      # 更新内容区固定高度，避免不同版本把弹窗撑成不同高度
     PROGRESS_HEIGHT = 22    # 进度条高度，16px 在宽弹窗里太细
 
     def __init__(self, version: str, diff: list, remote_details: dict = None,
@@ -197,8 +197,8 @@ class UpdateWidget(XDialog):
     def update_prompt(self):
         content_widget = QWidget()
         layout = QVBoxLayout(content_widget)
-        layout.setSpacing(11)
-        layout.setContentsMargins(11, 20, 11, 11)
+        layout.setSpacing(12)
+        layout.setContentsMargins(12, 18, 12, 14)
 
         if self._has_notes:
             self._build_notes_section(layout)
@@ -217,6 +217,7 @@ class UpdateWidget(XDialog):
             text=tr('Update Now'),
             size=XSize.SMALL,
         )
+        layout.addSpacing(2)
         btn_layout.addStretch()
         btn_layout.addWidget(self.btn_ignore)
         btn_layout.addWidget(self.btn_update)

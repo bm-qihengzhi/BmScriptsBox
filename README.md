@@ -2,7 +2,7 @@
   <img src="./app/resources/imgs/logo.svg" width="128" alt="不忙脚本盒子 BmScriptsBox">
 </p>
 
-<h1 align="center">不忙脚本盒子 · BmScriptsBox</h1>
+<h1 align="center">不忙盒子 · BmScriptsBox</h1>
 
 
 
@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="https://www.bm-box.cn">官方网站</a> ·
-  <a href="https://www.bm-box.cn/scripts">脚本社区</a> ·
+  <a href="https://www.bm-box.cn/scripts">脚本库</a> ·
   <a href="https://www.bm-box.cn/help/api">开发者文档</a> 
 </p>
 
@@ -24,23 +24,15 @@
 
 ## 关于
 
-
-
-BmScriptsBox（不忙脚本盒子）是一款面向 Windows 的跨语言脚本管理器：让普通用户无需接触命令行，也能像使用手机 App 一样查找、安装并一键运行自动化脚本。
-
-内置脚本库覆盖办公效率、音视频处理、AI 应用、系统工具等分类，目前已收录上百个实用脚本。支持运行 Python、JavaScript、PowerShell、AutoHotkey、Batch 等脚本，并兼容 HTML 应用与 EXE 程序。
-
-如果你熟悉 Tampermonkey（油猴），可以把它理解为面向 Windows 桌面自动化的“桌面版油猴”：同样以“找脚本、用脚本”为核心，但管理的是跨语言桌面脚本，而不是浏览器用户脚本。
+不忙盒子（BmScriptsBox）是一款面向 Windows 的脚本驱动效率工具箱，内置上百款脚本工具，可自由安装、随时扩展。和 uTools、Raycast 这类工具最大的区别是——它们是插件生态，盒子是脚本生态：插件是平台给什么你用什么，脚本是你想扩展什么就写什么，各种语言都能写，功能几乎没有上限。
 
 **如果你觉得有用，请给我们一颗星⭐。这是我们最大的支持！**
 
-## 📸 预览
+## 🎬 四分钟了解不忙盒子
+
+[![不忙盒子介绍视频](./app/resources/imgs/video-fmt.png)]([你的视频链接](https://www.bilibili.com/video/BV1RnyczXEbM/?vd_source=bc2f6b3e00ad2f64a14fb4d299138129))
 
 
-
-<p align="center">
-  <img src="./app/resources/imgs/demo.gif" width="920" alt="不忙脚本盒子主界面">
-</p>
 
 
 
