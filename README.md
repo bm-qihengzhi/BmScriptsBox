@@ -30,7 +30,7 @@
 
 ## 🎬 四分钟了解不忙盒子
 
-[![不忙盒子介绍视频](./app/resources/imgs/video-fmt.png)]([你的视频链接](https://www.bilibili.com/video/BV1RnyczXEbM/?vd_source=bc2f6b3e00ad2f64a14fb4d299138129))
+[![不忙盒子介绍视频](./app/resources/imgs/video-fmt.png)](https://www.bilibili.com/video/BV1RnyczXEbM/?vd_source=bc2f6b3e00ad2f64a14fb4d299138129)
 
 
 
