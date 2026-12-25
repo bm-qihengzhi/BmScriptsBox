@@ -79,6 +79,11 @@ class ProxyWidget(XDialog):
                 # 将修改后的数据写回文件
                 with open(str(json_path), 'w', encoding='utf-8') as json_file:
                     json.dump(json_data, json_file, indent=2, ensure_ascii=False)
+            try:
+                from app.utils import backup_manager
+                backup_manager.request_auto_backup('settings')
+            except Exception:
+                pass
 
         except Exception as e:
             print(e)

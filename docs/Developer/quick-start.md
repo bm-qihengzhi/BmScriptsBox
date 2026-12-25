@@ -72,11 +72,14 @@ def main():
     time.sleep(2)
     print('脚本执行完毕')
 
+    # 仅 terminal = "always" 时有效；"box" / "never" 下不要加
     input("按回车键退出...")
 
 if __name__ == '__main__':
     main()
 ```
+
+> 例子里的 `input()` 只在 `terminal = "always"`（始终显示控制台）时有意义。改用 `"box"` 时要删掉——那个模式关闭了 stdin，窗口会自己显示进度和结果。
 
 ### 第四步：编写pyproject.toml
 >这个文件用于声明 Python 脚本所依赖的第三方包。如果您使用 uv，执行 uv init 会自动生成它；如果不使用 uv，也可以手动在项目根目录下创建此文件。其他语言的脚本可跳过此步。

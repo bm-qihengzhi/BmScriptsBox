@@ -13,6 +13,8 @@ docVersion: 0.3.0
 
 脚本 A 在运行中调用脚本 B 时使用。**恒为同步**：发起后一直等到 B 跑完并拿到它的信封结果，没有 `sync` 参数，也没有异步模式。
 
+> 请求地址必须从参数文件的 `environment.api_base` 读取（端口默认 9527，但用户可修改，**不要写死 `127.0.0.1:9527`**）。下面的 curl 示例用 `$API_BASE` 表示该值。
+
 联动完整机制见 [脚本联动](../script-linking)。
 
 与 [/api/execute](./execute) 的区别：`/api/link` **只放行声明为节点的脚本**，专为脚本串联设计；`/api/execute` 可触发任意脚本且支持异步。
@@ -38,7 +40,7 @@ docVersion: 0.3.0
 ## 请求示例
 
 ```bash
-curl -X POST http://127.0.0.1:9527/api/link \
+curl -X POST $API_BASE/api/link \
   -H "Content-Type: application/json" \
   -d '{"script_id": "your-node-script-uuid",
        "data": {"video_paths": ["C:/videos/a.mp4"]},

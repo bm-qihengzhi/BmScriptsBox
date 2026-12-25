@@ -20,6 +20,7 @@
 - [超级复制触发](https://raw.githubusercontent.com/bm-qihengzhi/BmScriptsBox/main/docs/Developer/quick-copy.md)：脚本如何响应快速双击 Ctrl+C——quick_copy 配置、ClipboardMonitor 工作流程与适合的脚本类型
 - [Windows 定时任务脚本 - 声明式定时调度配置](https://raw.githubusercontent.com/bm-qihengzhi/BmScriptsBox/main/docs/Developer/scheduled-task.md)：不忙脚本盒子定时任务——设定参数后脚本在预设时间自动静默运行、无需人工干预；如何声明可配置参数、设静默终端模式、并给脚本完善的退出机制
 - [自动生成运行界面](https://raw.githubusercontent.com/bm-qihengzhi/BmScriptsBox/main/docs/Developer/auto-generated-ui.md)：不忙脚本盒子自动生成运行界面——声明 inputs 与 params，盒子自动生成设置界面，无需手写 GUI
+- [HTML 窗口服务](https://raw.githubusercontent.com/bm-qihengzhi/BmScriptsBox/main/docs/Developer/html-window.md)：盒子原生自带开源 WebView 命令行工具 HtmlInvoke，任意语言脚本无需声明下载即可用 HTML 写图形界面；一行命令打开本地页面或自建 HTTP 服务，支持表单结果回传与关窗联动，附效果与边界条件
 - [脚本联动](https://raw.githubusercontent.com/bm-qihengzhi/BmScriptsBox/main/docs/Developer/script-linking.md)：A 脚本如何调用 B 脚本（节点）组合出复合功能：依赖声明、传参、输出信封契约、错误码与防循环规则。
 - [模型管理](https://raw.githubusercontent.com/bm-qihengzhi/BmScriptsBox/main/docs/Developer/model-download.md)：在 TOML 里声明 repo_id，盒子安装时自动下载 AI 模型；涵盖双下载源、文件过滤规则与运行时取路径。
 - [工具托管](https://raw.githubusercontent.com/bm-qihengzhi/BmScriptsBox/main/docs/Developer/external-binaries.md)：脚本依赖 FFmpeg、7-Zip 等命令行工具时，在 TOML 里声明即可：盒子安装时自动下载并把可执行文件路径注入参数文件，也支持直接填 GitHub 下载链接。

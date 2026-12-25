@@ -15,12 +15,14 @@ docVersion: 0.3.0
 
 这个接口对 `terminal = "never"` 的静默脚本特别有用——脚本在后台跑完，用一条气泡告诉用户结果，不打扰也不失联。
 
+> 请求地址必须来自参数文件的 `environment.api_base`（端口默认 9527，但用户可自定义，**不要写死端口**）；下面示例中的 `$API_BASE` 表示该值。
+
 ---
 
 ## 请求
 
 ```bash
-POST http://127.0.0.1:9527/api/notify
+POST $API_BASE/api/notify
 ```
 
 **Headers**
@@ -43,7 +45,7 @@ POST http://127.0.0.1:9527/api/notify
 ## 请求示例
 
 ```bash
-curl -X POST http://127.0.0.1:9527/api/notify \
+curl -X POST "$API_BASE/api/notify" \
   -H "Content-Type: application/json" \
   -d '{"notify_type": "success", "message": "任务完成"}'
 ```

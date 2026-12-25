@@ -13,6 +13,8 @@ docVersion: 0.3.0
 
 通过脚本 ID 触发指定脚本运行。支持两种调用方式：**结构化调用**和 **temp_file 旧触发流**（兼容保留）。
 
+> 请求地址必须从参数文件的 `environment.api_base` 读取（端口默认 9527，但用户可在设置中修改，**不要写死 `127.0.0.1:9527`**）。下面的 curl 示例用 `$API_BASE` 表示该值。
+
 与 [/api/link](./link) 的区别：`/api/execute` 可以触发**任意**脚本（不要求是节点），并且可以选择异步；`/api/link` 只放行节点，且恒为同步。
 
 ---
@@ -32,7 +34,7 @@ docVersion: 0.3.0
 ## 示例一：结构化调用（同步，拿结果）
 
 ```bash
-curl -X POST http://127.0.0.1:9527/api/execute \
+curl -X POST $API_BASE/api/execute \
   -H "Content-Type: application/json" \
   -d '{"script_id": "your-script-uuid", "sync": true,
        "data": {"video_paths": ["C:/videos/a.mp4"]},
@@ -77,7 +79,7 @@ curl -X POST http://127.0.0.1:9527/api/execute \
 不传 `sync` 即可，盒子立刻返回，脚本在后台跑：
 
 ```bash
-curl -X POST http://127.0.0.1:9527/api/execute \
+curl -X POST $API_BASE/api/execute \
   -H "Content-Type: application/json" \
   -d '{"script_id": "your-script-uuid",
        "data": {"target_paths": ["C:/a.txt"]}}'
@@ -92,7 +94,7 @@ curl -X POST http://127.0.0.1:9527/api/execute \
 直接传入一个参数 JSON 文件的绝对路径（兼容旧版调用方式）：
 
 ```bash
-curl -X POST http://127.0.0.1:9527/api/execute \
+curl -X POST $API_BASE/api/execute \
   -H "Content-Type: application/json" \
   -d '{"script_id": "your-script-uuid", "temp_file": "C:/path/to/params.json"}'
 ```
@@ -100,7 +102,7 @@ curl -X POST http://127.0.0.1:9527/api/execute \
 也支持 `application/x-www-form-urlencoded` 格式：
 
 ```bash
-curl -X POST http://127.0.0.1:9527/api/execute \
+curl -X POST $API_BASE/api/execute \
   -d "script_id=your-script-uuid" \
   -d "temp_file=C:/path/to/params.json"
 ```

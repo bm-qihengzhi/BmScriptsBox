@@ -2790,5 +2790,355 @@
         <source>Download failed. Please check the network and try again later.</source>
         <translation>下载失败，请检查网络后重试</translation>
     </message>
+    <message>
+        <location filename="view/script_ui/script_run_win.py"/>
+        <source>Script Running</source>
+        <translation>脚本运行中</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_run_win.py"/>
+        <source>Running...</source>
+        <translation>正在运行...</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_run_win.py"/>
+        <source>Running %1</source>
+        <translation>正在运行 %1</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_run_win.py"/>
+        <source>Stop</source>
+        <translation>停止</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_run_win.py"/>
+        <source>Stopping...</source>
+        <translation>正在停止...</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_run_win.py"/>
+        <source>Cancelled</source>
+        <translation>已取消</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_run_win.py"/>
+        <source>Finished in %1s</source>
+        <translation>完成，用时 %1s</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_run_win.py"/>
+        <source>Script failed (exit code %1)</source>
+        <translation>执行失败（退出码 %1）</translation>
+    </message>
+    <message>
+        <location filename="cloud/view/publish_win.py" line="105"/>
+        <source>Script "%1" published!
+
+Set up a webhook in the repository so later commits update the script automatically.</source>
+        <translation>脚本「%1」已发布！
+
+请在仓库中配置 Webhook，后续提交会自动更新脚本。</translation>
+    </message>
+    <message>
+        <location filename="view/scheduled_ui/scheduled_win_disp.py"/>
+        <source>Run data: %1</source>
+        <translation>运行数据：%1</translation>
+    </message>
+    <message>
+        <location filename="view/scheduled_ui/scheduled_win_disp.py"/>
+        <source>Script Params: %1</source>
+        <translation>脚本参数：%1</translation>
+    </message>
+    <message>
+        <location filename="view/scheduled_ui/scheduled_win_disp.py"/>
+        <source>Yes</source>
+        <translation>是</translation>
+    </message>
+    <message>
+        <location filename="view/scheduled_ui/scheduled_win_disp.py"/>
+        <source>No</source>
+        <translation>否</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Hotkey Wake-up (Combination)</source>
+        <translation>快捷键唤醒（组合键）</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/wake_hotkey_dialog.py"/>
+        <source>Not set</source>
+        <translation>未设置</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Record</source>
+        <translation>录制</translation>
+    </message>
+    <message>
+        <location filename="app/utils/errors.py"/>
+        <source>Shortcut conflicts with script "%(name)s"</source>
+        <translation>快捷键与脚本“%(name)s”冲突</translation>
+    </message>
+    <message>
+        <location filename="app/utils/errors.py"/>
+        <source>Shortcut conflicts with the wake-up shortcut</source>
+        <translation>快捷键与面板呼出快捷键冲突</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Local HTTP Service Port</source>
+        <translation>本地 HTTP 服务端口</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Save and Restart</source>
+        <translation>保存并重启</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Port unchanged</source>
+        <translation>端口未修改</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/setting_pr.py"/>
+        <source>Port %1 is already in use</source>
+        <translation>端口 %1 已被占用，请更换其他端口</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/setting_pr.py"/>
+        <source>Invalid port: %1</source>
+        <translation>端口无效：%1（范围为 1024-65535）</translation>
+    </message>
+    <message>
+        <location filename="view/shell/app_shell.py"/>
+        <source>Restart failed</source>
+        <translation>重启失败</translation>
+    </message>
+    <message>
+        <location filename="view/params_ui.py"/>
+        <source>JSON format, e.g. {"key": "value"}</source>
+        <translation>JSON 格式，如 {"key": "value"}</translation>
+    </message>
+    <message>
+        <location filename="view/hotkey_ui/hotkey_win_set.py"/>
+        <source>Shortcut is already used by "{}"</source>
+        <translation>快捷键已被 "{}" 脚本占用</translation>
+    </message>
+    <message>
+        <location filename="view/update_ui/update_win_disp.py"/>
+        <source>View full release notes</source>
+        <translation>查看完整更新说明</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Data Management</source>
+        <translation>数据管理</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Data Backup</source>
+        <translation>数据备份</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Auto Backup</source>
+        <translation>自动备份</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Auto Backup Directory</source>
+        <translation>自动备份目录</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Data Restore</source>
+        <translation>数据恢复</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Database Integrity</source>
+        <translation>数据库完整性</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Local Data</source>
+        <translation>本地数据</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Backup &amp; Restore</source>
+        <translation>数据备份与恢复</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Export Backup</source>
+        <translation>导出备份</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Include script data</source>
+        <translation>包含脚本数据</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Restore Backup</source>
+        <translation>恢复备份</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Check Database</source>
+        <translation>检查数据库</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Backup exported: %1</source>
+        <translation>备份已导出：%1</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Export backup failed: %1</source>
+        <translation>导出备份失败：%1</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Restore backup created at %1? Scripts: %2, Tasks: %3.
+The current state will be backed up first. After restoring, the app will restart automatically.</source>
+        <translation>确认恢复 %1 创建的备份？包含脚本：%2，定时任务：%3。
+恢复前会自动备份当前状态，恢复完成后软件将自动重启。</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Restore completed, the app will restart</source>
+        <translation>恢复完成，软件将重启</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Restoring backup...</source>
+        <translation>正在恢复备份...</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Restore backup failed: %1</source>
+        <translation>恢复备份失败：%1</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Database integrity check passed</source>
+        <translation>数据库完整性检查通过</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Database integrity check failed: %1</source>
+        <translation>数据库完整性检查失败：%1</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Environment Variables</source>
+        <translation>环境变量</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Script Directory</source>
+        <translation>脚本目录</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Cache Directory</source>
+        <translation>缓存目录</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Local HTTP API port is fixed at 9527 because the Explorer context menu depends on it.
+Scripts should read api_base from injected parameters.</source>
+        <translation>本地 HTTP API 端口固定为 9527（右键菜单依赖此端口，不可修改）。
+脚本应从注入的参数中读取 api_base。</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/setting_pr.py"/>
+        <source>Local HTTP port is fixed at 9527 for the context menu</source>
+        <translation>本地 HTTP 端口固定为 9527，右键菜单依赖此端口</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Configure mirror proxy URLs used when downloading scripts and external binaries from GitHub, not for package dependencies.</source>
+        <translation>配置从 GitHub 下载脚本和外部二进制工具时使用的镜像代理地址，不用于下载依赖包。</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Export settings, hotkeys, scheduled tasks, context menu and script data
+to a zip archive. You can save it to a cloud sync folder for manual transfer.</source>
+        <translation>导出设置、热键、定时任务、右键菜单和脚本数据为 zip 备份包。
+可以保存到网盘同步目录，方便手动迁移或同步。</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Automatically back up after settings, hotkeys, context menu, script or task changes.
+Also runs once daily on startup. Choose a folder such as a WebDAV sync directory.</source>
+        <translation>在设置、热键、右键菜单、脚本或定时任务发生变化后自动备份。
+启动时每天最多补一份；可选择目录（例如 WebDAV 同步文件夹）。</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Restore settings and script data from a backup archive.
+Market scripts are installed or uninstalled by script ID automatically; local scripts are kept.
+The current state is backed up first; the app will restart automatically after restoring.</source>
+        <translation>从备份包恢复设置和脚本数据。
+市场脚本会按脚本 ID 自动安装缺失项、卸载多出项；本地脚本保持不变。
+恢复前会先备份当前状态，恢复完成后软件将自动重启。</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Clean unused caches, external binaries and downloaded models.
+User scripts and script data (BmData/script_data) are not deleted.</source>
+        <translation>清理未使用的缓存、外部二进制和已下载模型。
+不会删除用户脚本和脚本数据（BmData/script_data）。</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Auto Update Scripts</source>
+        <translation>自动更新脚本</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Silently update market scripts when a new version is available; update prompts are hidden.
+Running scripts are skipped and local scripts are never updated.</source>
+        <translation>发现市场脚本有新版本时静默自动更新，不再弹出更新提示。
+正在运行的脚本会跳过，本地脚本永不更新。</translation>
+    </message>
+    <message>
+        <location filename="utils/hotkey_conflict.py"/>
+        <source>Shortcut conflicts with script "%1"</source>
+        <translation>快捷键与脚本“%1”冲突</translation>
+    </message>
+    <message>
+        <location filename="utils/hotkey_conflict.py"/>
+        <source>This shortcut is reserved by Windows</source>
+        <translation>该快捷键为 Windows 系统保留组合</translation>
+    </message>
+    <message>
+        <location filename="utils/hotkey_conflict.py"/>
+        <source>This is a common Windows shortcut and would conflict with daily use</source>
+        <translation>该快捷键是 Windows 常用组合，会与日常操作冲突</translation>
+    </message>
+    <message>
+        <location filename="utils/hotkey_conflict.py"/>
+        <source>Shortcut may already be used by another program</source>
+        <translation>该快捷键可能已被其他程序占用</translation>
+    </message>
+    <message>
+        <location filename="view/shell/app_shell.py"/>
+        <source>Scheduled task scheduler failed to start: %1</source>
+        <translation>定时任务调度器启动失败：%1</translation>
+    </message>
+    <message>
+        <location filename="view/shell/app_shell.py"/>
+        <source>Local HTTP port %1 is occupied. The Explorer context menu will not work. Close the program using port %1 and restart the app.</source>
+        <translation>本地 HTTP 端口 %1 已被占用，右键菜单将无法使用。请关闭占用该端口的程序后重启盒子。</translation>
+    </message>
+    <message>
+        <location filename="view/shell/config_window.py"/>
+        <source>Back to Search</source>
+        <translation>返回搜索</translation>
+    </message>
 </context>
 </TS>

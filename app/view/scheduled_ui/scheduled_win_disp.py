@@ -5,7 +5,8 @@ SPDX-License-Identifier: MIT
 SPDX-License-Identifier: LicenseRef-Commons-Clause
 """
 
-from typing import Dict, Optional
+import json
+from typing import Any, Dict, Optional
 
 from PySide6.QtCore import QTimer, Qt, QSize
 from PySide6.QtGui import QIcon, QColor
@@ -15,6 +16,7 @@ from xsideui import XTableWidget, XPushButton, XLabel, XSwitch, XMenu, \
     XIcon, IconName, XButtonVariant, XColor, XSize, XDivider, tr, XI18N, XDialog, XCard, \
     theme_manager
 
+from app.data import ProjectGlobal, ScriptDatabase
 from app.utils import BM_LOG, BmNotify
 from .scheduled_pr import ScheduledPresenter
 from .scheduled_win_set import ScheduledSetWidget
@@ -32,7 +34,7 @@ _TASK_TYPE_CODE = {
 class ScheduledWidget(QWidget):
     """定时任务窗口"""
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, scheduled_work=None):
         super().__init__(parent)
         self.setup_window = None
 
@@ -40,7 +42,7 @@ class ScheduledWidget(QWidget):
         self._connect_signals()
         theme_manager.theme_changed.connect(self._refresh_status_colors)
         QTimer.singleShot(100, self.lazy_load_ui)
-        self.presenter = ScheduledPresenter(self)
+        self.presenter = ScheduledPresenter(self, scheduled_work=scheduled_work)
 
     def _setup_ui(self):
         """设置界面"""
@@ -102,6 +104,7 @@ class ScheduledWidget(QWidget):
         if not task_list:
             self.task_list.setRowCount(0)
             return
+        params_schemas = self._load_params_schemas(task_list)
         for row, data in enumerate(task_list):
             self.task_list.setRowCount(row + 1)
             item = QTableWidgetItem(data['task_name'])
@@ -110,10 +113,9 @@ class ScheduledWidget(QWidget):
             item.setIcon(icon)
             self.task_list.setItem(row, 0, item)
 
-            item_2 = QTableWidgetItem(self.timing_description(task_type=data['task_type'], data=data))
-            if data.get('wechat_push'):
-                # 哪些任务跑完会推微信，在列表一眼可见
-                item_2.setText(item_2.text() + ' · ' + XI18N.x_tr('WeChat push'))
+            detail = self._task_detail_text(data, params_schemas.get(data.get('script_id'), []))
+            item_2 = QTableWidgetItem(detail)
+            item_2.setToolTip(detail)
             self.task_list.setItem(row, 1, item_2)
             self._setup_status_switch(row, data)
             self._setup_last_run_cell(row, data['task_id'])
@@ -207,6 +209,84 @@ class ScheduledWidget(QWidget):
                 "%1", str(data.get("monthly_day"))
             ).replace("%2", str(data.get("monthly_time")))
         return description
+
+    def _load_params_schemas(self, task_list) -> Dict[str, list]:
+        """按 script_id 取 params_schema（优先内存脚本缓存，缺失时查库），用于展示参数名与选项显示名"""
+        try:
+            scripts = ProjectGlobal.safe_get('SCRIPTS') or []
+        except Exception:
+            scripts = []
+        mem = {getattr(s, 'id', None): getattr(s, 'params_schema', None) or [] for s in scripts}
+        result = {}
+        for data in task_list:
+            sid = data.get('script_id')
+            if sid in result:
+                continue
+            if sid in mem:
+                result[sid] = mem[sid]
+                continue
+            schema = []
+            try:
+                script = ScriptDatabase.get_script_by_id(sid)
+                if script:
+                    schema = script.params_schema or []
+            except Exception:
+                pass
+            result[sid] = schema
+        return result
+
+    def _task_detail_text(self, data: Dict, params_schema: list) -> str:
+        """任务详情：调度规则 + 数据输入 + 参数覆盖 + 微信推送标记"""
+        parts = [self.timing_description(task_type=data['task_type'], data=data)]
+        run_data = self._format_run_data(data)
+        if run_data:
+            parts.append(XI18N.x_tr("Run data: %1").replace("%1", run_data))
+        params_text = self._format_params(data, params_schema)
+        if params_text:
+            parts.append(XI18N.x_tr("Script Params: %1").replace("%1", params_text))
+        if data.get('wechat_push'):
+            # 哪些任务跑完会推微信，在列表一眼可见
+            parts.append(XI18N.x_tr('WeChat push'))
+        return ' · '.join(parts)
+
+    @staticmethod
+    def _format_run_data(data: Dict) -> str:
+        value = data.get('task_parameter')
+        if not value:
+            return ''
+        if isinstance(value, (list, tuple)):
+            return ', '.join(str(v) for v in value)
+        return str(value)
+
+    def _format_params(self, data: Dict, params_schema: list) -> str:
+        overrides = data.get('task_params') or {}
+        if not isinstance(overrides, dict) or not overrides:
+            return ''
+        schema_map = {p.get('name'): p for p in (params_schema or []) if p.get('name')}
+        items = []
+        for name, value in overrides.items():
+            param = schema_map.get(name) or {}
+            label = param.get('label') or name
+            items.append(f"{label}={self._format_param_value(value, param)}")
+        return ', '.join(items)
+
+    def _format_param_value(self, value: Any, param: Dict) -> str:
+        if param.get('secret'):
+            return '******'
+        ptype = str(param.get('type', 'str')).lower()
+        if ptype == 'bool':
+            return XI18N.x_tr('Yes') if value else XI18N.x_tr('No')
+        labels = param.get('choice_labels') or {}
+        if ptype == 'str' and param.get('choices'):
+            return str(labels.get(value, labels.get(str(value), value)))
+        if isinstance(value, list):
+            return ', '.join(str(x) for x in value)
+        if isinstance(value, dict):
+            try:
+                return json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+            except Exception:
+                return str(value)
+        return str(value)
 
     def _setup_status_switch(self, row, data):
         """设置状态开关"""

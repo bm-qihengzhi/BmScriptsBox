@@ -4,7 +4,10 @@ Email: bmscriptsbox@163.com
 SPDX-License-Identifier: MIT
 SPDX-License-Identifier: LicenseRef-Commons-Clause
 """
+import json
 import os
+import queue
+import shutil
 import tempfile
 import threading
 import uuid
@@ -83,7 +86,22 @@ class FlaskServer:
         self._setup_closed_routes()
 
     def _setup_local_guard(self):
-        """仅接受本机回环请求（服务绑定 127.0.0.1，此处为纵深防御）"""
+        """仅接受本机回环请求，并校验 Host / Origin / Referer 防止浏览器跨站与 DNS rebinding"""
+        allowed_hosts = {f"127.0.0.1:{self.port}", f"localhost:{self.port}"}
+        allowed_origins = {f"http://127.0.0.1:{self.port}", f"http://localhost:{self.port}"}
+        from urllib.parse import urlsplit
+
+        def _origin_allowed(value: str) -> bool:
+            if not value:
+                return True
+            val = value.strip().lower()
+            if val == 'null':
+                return False
+            parts = urlsplit(val)
+            if parts.scheme not in ('http', 'https') or not parts.netloc:
+                return False
+            return f"{parts.scheme}://{parts.netloc}" in allowed_origins
+
         @self.app.before_request
         def _guard_local_only():
             addr = flask.request.remote_addr or ''
@@ -91,12 +109,27 @@ class FlaskServer:
                 BM_LOG.warning(f"拒绝非本机请求: {addr} {flask.request.path}")
                 return flask.jsonify({"status": "error", "message": "仅允许本机访问"}), 403
 
+            host = (flask.request.headers.get('Host') or '').strip().lower()
+            if host not in allowed_hosts:
+                BM_LOG.warning(f"拒绝非法 Host 请求: {host!r} {flask.request.path}")
+                return flask.jsonify({"status": "error", "message": "非法的 Host 头"}), 403
+
+            origin = flask.request.headers.get('Origin')
+            if origin is not None and not _origin_allowed(origin):
+                BM_LOG.warning(f"拒绝非法 Origin 请求: {origin!r} {flask.request.path}")
+                return flask.jsonify({"status": "error", "message": "非法请求来源"}), 403
+
+            referer = flask.request.headers.get('Referer')
+            if referer is not None and not _origin_allowed(referer):
+                BM_LOG.warning(f"拒绝非法 Referer 请求: {referer!r} {flask.request.path}")
+                return flask.jsonify({"status": "error", "message": "非法请求来源"}), 403
+
 
     def _setup_open_routes(self):
         """注册开源路由"""
         @self.app.route('/api/execute', methods=['POST'])
         def execute_script():
-            BM_LOG.info(f"请求已接收: {flask.request.method} {flask.request.url}")
+            BM_LOG.debug(f"请求已接收: {flask.request.method} {flask.request.url}")
             try:
                 if flask.request.is_json:
                     body = flask.request.get_json() or {}
@@ -192,7 +225,7 @@ class FlaskServer:
         @self.app.route('/api/link', methods=['POST'])
         def link_script():
             """脚本串联：A 调 B（B 必须声明为节点）。无 token，防循环走盒子侧同步深度计数。"""
-            BM_LOG.info(f"请求已接收: {flask.request.method} {flask.request.url}")
+            BM_LOG.debug(f"请求已接收: {flask.request.method} {flask.request.url}")
             try:
                 if flask.request.is_json:
                     body = flask.request.get_json() or {}
@@ -315,6 +348,104 @@ class FlaskServer:
                 "message": f"模型{repo_id}路径获取成功",
                 "data": {"repo_id": repo_id, "path": path}
             })
+
+        @self.app.route('/api/model/download', methods=['POST'])
+        def download_model():
+            """按需下载模型（同步，NDJSON 流式返回进度）
+
+            请求：{"repo_id": "...", "source": "modelscope|huggingface",
+                   "files": ["*"], "script_id": "uuid"}
+            响应：每行一个 JSON 事件（start / progress / done / error）
+            """
+            if not flask.request.is_json:
+                return flask.jsonify({"success": False, "code": 400,
+                                      "message": "Content-Type must be application/json",
+                                      "data": {}}), 400
+            try:
+                body = flask.request.get_json(force=True) or {}
+            except Exception:
+                return flask.jsonify({"success": False, "code": 400,
+                                      "message": "请求体不是合法 JSON",
+                                      "data": {}}), 400
+
+            repo_id = str(body.get('repo_id') or '').strip()
+            script_id = str(body.get('script_id') or '').strip()
+            source = str(body.get('source') or 'modelscope').strip().lower()
+            raw_files = body.get('files') or ["*"]
+
+            if not repo_id or '/' not in repo_id or '..' in repo_id:
+                return flask.jsonify({"success": False, "code": 400,
+                                      "message": "repo_id 非法（应形如 org/name）",
+                                      "data": {}}), 400
+            if not script_id:
+                return flask.jsonify({"success": False, "code": 400,
+                                      "message": "缺少 script_id",
+                                      "data": {}}), 400
+            if source not in ('modelscope', 'huggingface'):
+                return flask.jsonify({"success": False, "code": 400,
+                                      "message": "source 只支持 modelscope / huggingface",
+                                      "data": {}}), 400
+            if not isinstance(raw_files, list) or not raw_files:
+                raw_files = ["*"]
+            files = [str(f) for f in raw_files if str(f).strip()] or ["*"]
+
+            if not ScriptDatabase().get_script_by_id(script_id):
+                return flask.jsonify({"success": False, "code": 404,
+                                      "message": f"脚本 {script_id} 不存在",
+                                      "data": {}}), 404
+
+            models_dir = BmTools.get_root_path() / 'BmPackages' / 'BmModels'
+            try:
+                models_dir.mkdir(parents=True, exist_ok=True)
+                free_gb = shutil.disk_usage(models_dir).free / (1024 ** 3)
+            except OSError as exc:
+                free_gb = 0
+                BM_LOG.warning(f"检查模型目录磁盘空间失败: {exc}")
+            if free_gb < 1:
+                return flask.jsonify({"success": False, "code": 507,
+                                      "message": "磁盘剩余空间不足 1GB",
+                                      "data": {}}), 507
+
+            from app.servers.models import ModelManager
+
+            def _line(payload: dict) -> str:
+                return json.dumps(payload, ensure_ascii=False) + "\n"
+
+            def generate():
+                result_queue = queue.Queue()
+
+                def on_progress(done, total, fname):
+                    percent = int(done * 100 / total) if total else 0
+                    result_queue.put({"event": "progress", "done": done,
+                                      "total": total, "percent": percent,
+                                      "file": fname})
+
+                def worker():
+                    try:
+                        result = ModelManager().ensure_model(
+                            repo_id, source=source, files=files,
+                            owner=script_id, progress_cb=on_progress)
+                        result_queue.put({"event": "done", **result})
+                    except Exception as exc:
+                        BM_LOG.error(f"按需下载模型失败 {repo_id}: {exc}")
+                        result_queue.put({"event": "error", "code": 502,
+                                          "message": str(exc)})
+                    finally:
+                        result_queue.put(None)
+
+                threading.Thread(target=worker, daemon=True).start()
+                yield _line({"event": "start", "repo_id": repo_id,
+                             "source": source, "files": files})
+                while True:
+                    item = result_queue.get()
+                    if item is None:
+                        break
+                    yield _line(item)
+
+            response = flask.Response(generate(), mimetype='application/x-ndjson')
+            response.headers['Cache-Control'] = 'no-cache'
+            response.headers['X-Accel-Buffering'] = 'no'
+            return response
 
     def _setup_closed_routes(self):
         """可选注册闭源业务路由"""

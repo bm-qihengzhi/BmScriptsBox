@@ -80,6 +80,31 @@ icon = "icon/logo.png"
 
 ---
 
+## 持久数据目录（运行时）
+
+脚本的**安装目录**（`BmScripts/<script_id>/`）只用来放脚本代码、依赖环境和运行产物，盒子更新或卸载脚本时可能会改动/清理它，**不要在里面保存需要长期保留的用户数据**。
+
+盒子为每个脚本分配了一个独立的持久数据目录：
+
+- **位置**：盒子根目录下的 `BmData/script_data/<script_id>/`；
+- **获取方式**：运行时从参数文件的 `environment.data_dir` 读取绝对路径（见 [参数注入](./parameter-passing)）；
+- **创建时机**：每次盒子启动脚本前会自动创建目录，脚本无需自己 `mkdir`；
+- **生命周期**：与脚本安装目录分离，脚本更新、卸载以及盒子升级不会自动删除其中的文件；
+- **约定**：只用来存放需要保留的用户数据/配置；临时文件用 `environment.workspace`（`%TEMP%`），大模型、缓存等请使用盒子对应的缓存/模型目录；
+- **注意**：以 `script_id` 为目录名，因此重新安装同一个脚本（相同 ID）后可以继续读取原来的数据；多个触发并发运行时共享同一目录，读写同步需要脚本自行保证（例如原子写文件或文件锁）。
+
+```python
+import sys, json
+
+with open(sys.argv[1], "r", encoding="utf-8") as f:
+    payload = json.load(f)
+data_dir = payload["environment"]["data_dir"]
+# 例如：保存用户配置
+# Path(data_dir, "settings.json").write_text(...)
+```
+
+---
+
 ## 打包时的目录层级
 
 这是最容易踩的坑：**ZIP 包的根目录要直接包含配置文件，不要多套一层文件夹。**

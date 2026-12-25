@@ -50,7 +50,7 @@ class PackagesManager(QObject):
     # --- 核心公开接口 ---
 
     def install_cli(self, package_name: str, version_requirement: str = '',
-                    env_set_override=None) -> str:
+                    env_set_override=None, check_cloud_update: bool = False) -> str:
         """
         安装单个软件包（核心逻辑）
         env_set_override: 显式覆盖资源清单里的 env_set（None=用清单值），用于两模式统一。
@@ -60,15 +60,27 @@ class PackagesManager(QObject):
             local_data = self._read_manifest()
             matcher = VersionMatcher()
             local_res = matcher.find_best_local_version(local_data, package_name, version_requirement)
+            remote_provider = None
 
             if local_res.found:
                 if local_res.path and Path(local_res.path).exists():
-                    return str(local_res.path)
-                BM_LOG.warning(f"软件包 {package_name} 记录存在但文件已丢失，重新下载")
+                    # 仅脚本 binaries 声明且无版本约束时，才轻量探测云端是否有更高版本；
+                    # uv/pnpm/pwsh/htmlinvoke 等盒内核心工具保持原行为，不自动跳版本
+                    if version_requirement.strip() or not check_cloud_update:
+                        return str(local_res.path)
+                    remote_provider = RemoteManifestProvider()
+                    if self._cloud_has_newer_version(
+                            remote_provider, package_name, local_data,
+                            local_res.version):
+                        BM_LOG.info(f"云端 {package_name} 有新版本，继续下载")
+                    else:
+                        return str(local_res.path)
+                else:
+                    BM_LOG.warning(f"软件包 {package_name} 记录存在但文件已丢失，重新下载")
 
             # 2. 远程发现
             self._emit_status(f"正在从云端获取 {package_name} 清单...")
-            remote_provider = RemoteManifestProvider()
+            remote_provider = remote_provider or RemoteManifestProvider()
             remote_data = remote_provider.get_package_manifest(package_name)
 
             cloud_res = matcher.fetch_best_cloud_version(remote_data, package_name, version_requirement)
@@ -119,6 +131,46 @@ class PackagesManager(QObject):
             BM_LOG.error(f"安装 {package_name} 失败: {e}")
             raise BmError('env.package.deploy_failed', package=package_name) from e
 
+    @staticmethod
+    def _cloud_has_newer_version(remote_provider: RemoteManifestProvider,
+                                 package_name: str, local_data: dict,
+                                 local_version: str) -> bool:
+        """无版本约束时，比对云端清单最高版本是否高于本地已装版本；异常保守返回 False。"""
+        try:
+            from packaging.version import Version
+            cloud_data = remote_provider.get_package_manifest(package_name)
+            cloud_res = VersionMatcher().fetch_best_cloud_version(
+                cloud_data, package_name, '')
+            if not cloud_res.found or not cloud_res.version:
+                return False
+
+            def _parse(v):
+                return Version(re.sub(r'^[vV]', '', str(v or '').strip()))
+
+            versions = (local_data.get(package_name) or {}).get('versions') or {}
+            local_candidates = []
+            for v in versions:
+                try:
+                    local_candidates.append(_parse(v))
+                except Exception:
+                    continue
+            local_highest = max(local_candidates) if local_candidates else _parse(local_version)
+            return _parse(cloud_res.version) > local_highest
+        except Exception as exc:
+            BM_LOG.debug(f"[版本探测] {package_name} 云端比对失败，使用本地版本: {exc}")
+            return False
+
+    def _cached_direct_paths(self, name: str, tag: str) -> List[str]:
+        """直连模式：本地清单已有该 tag 且文件完整时返回路径列表，否则 []"""
+        try:
+            versions = (self._read_manifest().get(name) or {}).get('versions') or {}
+            paths = self._version_paths(versions.get(tag) or {})
+            if paths and all(Path(p).is_file() for p in paths):
+                return paths
+        except Exception:
+            pass
+        return []
+
     def batch_install_cli(self, packages: List, script_id: str = '') -> List[str]:
         """
         批量安装接口。逐条分发：
@@ -134,8 +186,11 @@ class PackagesManager(QObject):
             if (spec.get('url') or '').strip():
                 results.append(self.install_binary(spec, script_id))
             else:
-                results.append(self.install_cli(spec.get('name'), spec.get('version', ''),
-                                                env_set_override=spec.get('env_set')))
+                req = (spec.get('version') or '').strip()
+                results.append(self.install_cli(
+                    spec.get('name'), req,
+                    env_set_override=spec.get('env_set'),
+                    check_cloud_update=not req))
         return results
 
     # --- 直连二进制（作者自备 GitHub 链接）---
@@ -165,6 +220,15 @@ class PackagesManager(QObject):
             # 1. 解析真实标签（/releases/latest/download/.. 会 302 到具体 tag）
             self._emit_status(f"正在校验外部二进制来源: {name}")
             tag = self._resolve_tag(url)
+
+            # 1.5 轻量探测：本地清单已有该 tag 且文件完整 → 跳过重复下载
+            if tag != 'latest':
+                cached = self._cached_direct_paths(name, tag)
+                if cached:
+                    self._emit_status(f"{name} 已是最新版本（{tag}），跳过下载")
+                    if env_set:
+                        self._create_shim_exes([Path(p) for p in cached], name)
+                    return cached[0]
 
             # 2. 用户确认（可被信任表跳过）
             self._confirm_direct(name, url, tag, declared_sha, is_installer, script_id)
@@ -496,15 +560,43 @@ class PackagesManager(QObject):
             target_path = bin_dir / f"{shim_name}.target"
             target_path.write_text(str(resolved), encoding='utf-8')
 
-    def _create_uv_config(self, toml_path: Path):
+    # PyPI 源回退链：清华限流最狠（高频访问直接 403），失败后依次换源
+    PIP_INDEX_CHAIN = (
+        ("清华", "https://pypi.tuna.tsinghua.edu.cn/simple"),
+        ("阿里云", "https://mirrors.aliyun.com/pypi/simple"),
+        ("腾讯云", "https://mirrors.cloud.tencent.com/pypi/simple"),
+        ("中科大", "https://pypi.mirrors.ustc.edu.cn/simple"),
+        ("官方", "https://pypi.org/simple"),
+    )
+
+    def uv_config_path(self) -> Path:
+        return BmTools.get_base_scripts_path() / 'pyproject.toml'
+
+    def set_uv_index(self, index_url: str):
+        """把 uv 配置里的默认源换成指定地址（安装失败换源时调用）"""
+        self._create_uv_config(self.uv_config_path(), index_url=index_url)
+
+    def current_uv_index(self) -> str:
+        """读取当前配置里使用的源地址；读不到返回空串"""
+        try:
+            text = self.uv_config_path().read_text(encoding="utf-8")
+        except OSError:
+            return ""
+        for _label, url in self.PIP_INDEX_CHAIN:
+            if url in text:
+                return url
+        return ""
+
+    def _create_uv_config(self, toml_path: Path, index_url: str = None):
         """生成 UV 配置文件并注入加速源"""
         cache_path = (self.base_path / 'BmCache' / 'python').as_posix()
+        url = index_url or self.PIP_INDEX_CHAIN[0][1]
         content = (
             f'[tool.uv]\n'
             f'link-mode = "hardlink"\n'
             f'cache-dir = "{cache_path}"\n\n'
             f'[[tool.uv.index]]\n'
-            f'url = "https://pypi.tuna.tsinghua.edu.cn/simple"\n'
+            f'url = "{url}"\n'
             f'default = true\n'
         )
         toml_path.write_text(content, encoding='utf-8')

@@ -41,7 +41,7 @@ class HuggingFaceDownloader:
             save_dir = dest_dir / Path(fname).parent
             save_dir.mkdir(parents=True, exist_ok=True)
 
-            BM_LOG.info(f"[HF] 下载 ({i}/{total}): {fname}")
+            BM_LOG.debug(f"[HF] 下载 ({i}/{total}): {fname}")
             try:
                 xd = XDownLoad()
                 if progress_emitter:

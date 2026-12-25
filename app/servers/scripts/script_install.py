@@ -431,6 +431,11 @@ class InstallScript(QObject):
         if old_binaries != new_binaries:
             BM_LOG.debug(f"[部署判定] binaries 变更: 旧={old_binaries}, 新={new_binaries}")
             return True
+        # 无版本约束的二进制声明（官方清单 / 直连滚动）需要进部署检查是否有新版；
+        # 真正下不下载由 install_cli / install_binary 的轻量版本探测决定
+        if any(not (b.get('version') or '').strip() for b in new_binaries):
+            BM_LOG.debug("[部署判定] 存在无版本约束的二进制声明，进入部署检查")
+            return True
         BM_LOG.debug("[部署判定] binaries 无变化")
 
         BM_LOG.debug("[部署判定] 所有维度均无变化，跳过部署")
@@ -636,11 +641,15 @@ class InstallScript(QObject):
             self.ahk_deploy.prepare_env(spec_str=config.runtime.language_version)
 
         if lang == "html":
-            # 安装webview-cli
+            # 优先 htmlinvoke（单文件、内置 logo），失败回退 webview-cli
             self._emit_progress(tr("Syncing webview..."))
             p = PackagesManager()
             p.packages_progress.connect(self.progress_signal.emit)
-            p.install_cli('webview-cli')
+            try:
+                p.install_cli('htmlinvoke')
+            except Exception as exc:
+                BM_LOG.warning(f"htmlinvoke 安装失败，回退 webview-cli: {exc}")
+                p.install_cli('webview-cli')
 
         if lang == "bat":
             # 转换CRLF
@@ -668,7 +677,7 @@ class InstallScript(QObject):
             from app.servers.models import ModelManager
             mm = ModelManager()
             mm.model_progress.connect(lambda d: self.progress_signal.emit(d))
-            if not mm.batch_download(config.models):
+            if not mm.batch_download(config.models, owner=script_id):
                 raise BmError('install.model.download_failed')
 
     def _register_system(self, config, badge:str='', resources: dict = None):
@@ -708,6 +717,12 @@ class InstallScript(QObject):
 
     def _notify_finished(self, success: bool, msg: str):
         """发射完成信号"""
+        if success:
+            try:
+                from app.utils import backup_manager
+                backup_manager.request_auto_backup('script_install')
+            except Exception:
+                pass
         self.finished_signal.emit({'status': success, 'msg': msg})
 
     def _format_friendly_error(self, error: Exception) -> str:

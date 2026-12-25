@@ -5,7 +5,6 @@ Email: bmscriptsbox@163.com
 SPDX-License-Identifier: MIT
 SPDX-License-Identifier: LicenseRef-Commons-Clause
 """
-import json
 from typing import List, Dict, Any, Optional, Tuple
 from dataclasses import dataclass, field
 
@@ -25,7 +24,8 @@ from app.data import ProjectGlobal, ScriptDatabase, TaskDatabase
 from app.utils.tools import BmTools
 from .scheduled_mode import TimeMode, WeekMode, weekday_label
 from app.view.params_ui import build_param_widget as _shared_build_param_widget, \
-    read_param_widget as _shared_read_param_widget, make_label_cell, make_header_row, \
+    read_param_widget as _shared_read_param_widget, write_param_widget as _shared_write_param_widget, \
+    make_label_cell, make_header_row, \
     browse_append_to_edit, field_signal as _shared_field_signal, FieldLinker
 
 try:
@@ -513,40 +513,14 @@ class ScheduledSetWidget(XDialog):
                 widget.setPlainText(param_value)
                 break
 
-    def _fill_param_widget(self, w: QWidget, value: Any, ptype: str):
-        """编辑任务时回填参数覆盖值"""
-        if isinstance(w, XCheckBox):
-            w.setChecked(bool(value))
-        elif isinstance(w, XComboBox):
-            w.setCurrentText(str(value))
-        elif isinstance(w, XDoubleSpinBox):
-            try:
-                w.setValue(float(value))
-            except Exception:
-                pass
-        elif isinstance(w, XSpinBox):
-            try:
-                w.setValue(int(value))
-            except Exception:
-                pass
-        elif isinstance(w, XLineEdit):
-            w.setText(str(value))
-        elif isinstance(w, XTextEdit):
-            if ptype == 'list' and isinstance(value, list):
-                w.setPlainText('\n'.join(str(x) for x in value))
-            elif ptype == 'dict' and isinstance(value, dict):
-                try:
-                    w.setPlainText(json.dumps(value, ensure_ascii=False, indent=2))
-                except Exception:
-                    w.setPlainText(str(value))
-            else:
-                w.setPlainText(str(value))
-
     def _fill_params_overrides(self, task_params: Dict[str, Any]):
         """填充参数覆盖值"""
         for name, field in self._param_override_widgets.items():
             if name in task_params:
-                self._fill_param_widget(field.widget, task_params[name], field.ptype)
+                _shared_write_param_widget(field.widget, field.ptype, task_params[name])
+        linker = getattr(self, '_params_linker', None)
+        if linker is not None:
+            linker.apply()
 
     # ==================== 时间模式管理 ====================
 

@@ -10,7 +10,10 @@ import webbrowser
 
 from PySide6.QtCore import QEvent, Qt, Signal
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import (
+    QAbstractSpinBox, QApplication, QComboBox, QLineEdit, QPlainTextEdit,
+    QTextEdit,
+)
 
 from xsideui import XButtonVariant, XPushButton, XSize, XWidget, tr
 
@@ -37,6 +40,7 @@ class ConfigWindow(XWidget):
         self._shell = shell
         self.set_title(tr('Config Center'))
         self.hide_maximize_button()
+        self._create_back_to_search()
         self._create_donate()
         self.set_logo(BmTools.get_logo_path())
 
@@ -54,22 +58,8 @@ class ConfigWindow(XWidget):
             app.installEventFilter(self)
         self.search_shortcut = QShortcut(QKeySequence("Ctrl+F"), self)
         self.search_shortcut.activated.connect(self.launcher_requested.emit)
-        self.switch_shortcut = QShortcut(QKeySequence(Qt.Key_Tab), self)
-        self.switch_shortcut.setContext(Qt.WindowShortcut)
-        self.switch_shortcut.setAutoRepeat(False)
-        self.switch_shortcut.setEnabled(False)
-        self.switch_shortcut.activated.connect(
-            self.switch_window_requested.emit)
 
     # ---------- 展示 ----------
-
-    def showEvent(self, event):
-        super().showEvent(event)
-        self.switch_shortcut.setEnabled(True)
-
-    def hideEvent(self, event):
-        self.switch_shortcut.setEnabled(False)
-        super().hideEvent(event)
 
     def present(self):
         self.bring_to_front()
@@ -116,17 +106,35 @@ class ConfigWindow(XWidget):
 
     def eventFilter(self, obj, event):
         if (event.type() == QEvent.KeyPress
-                and event.key() == Qt.Key_Escape
                 and self.isActiveWindow()
                 and QApplication.activeModalWidget() is None
                 and QApplication.activePopupWidget() is None):
-            self.launcher_requested.emit()
-            return True
+            # 仅登录页输入控件内 Tab 用于切换焦点；其它页面一律切回搜索面板，
+            # 避免用户在输入框里要按两次 Tab 才能切走
+            if (event.key() == Qt.Key_Tab
+                    and event.modifiers() == Qt.NoModifier):
+                focus = QApplication.focusWidget()
+                if (self.current_nav_id() == NavId.SYS_ACCOUNT
+                        and isinstance(focus, (QLineEdit, QTextEdit,
+                                               QPlainTextEdit, QComboBox,
+                                               QAbstractSpinBox))):
+                    return False
+                self.switch_window_requested.emit()
+                return True
+            if event.key() == Qt.Key_Escape:
+                self.launcher_requested.emit()
+                return True
         return super().eventFilter(obj, event)
 
     # ---------- 标题栏 ----------
 
-
+    def _create_back_to_search(self):
+        """标题栏显式返回搜索面板入口，无需知道 Tab 快捷键也能切回"""
+        self.back_to_search_btn = XPushButton(
+            tr('Back to Search'),
+            variant=XButtonVariant.TEXT, size=XSize.SMALL)
+        self.back_to_search_btn.clicked.connect(self.launcher_requested.emit)
+        self.add_title_bar_widget(self.back_to_search_btn)
 
     def _create_donate(self):
         self.donate_button = XPushButton(tr("Donate"),

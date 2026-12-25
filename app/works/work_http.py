@@ -9,12 +9,13 @@ from PySide6.QtCore import QThread
 
 from app.servers.http_local import FlaskServer, FlaskSignals
 from app.utils import BM_LOG
+from app.utils.parameter_generate import get_http_port
 
 
 class FlaskWork(QThread):
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.flask_service = FlaskServer()
+        self.flask_service = FlaskServer(port=get_http_port())
         self.signals = FlaskSignals()
         self._is_running = True
 

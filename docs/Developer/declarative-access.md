@@ -174,7 +174,7 @@ binaries = [{name = "7zip"}]  # 选填
 | `language` | 字符串 | 是 | — | 脚本语言，见 [多语言支持](./multi-language) |
 | `language_version` | 字符串 | 是 | — | 语言版本要求；BAT / HTML / EXE 可填 `>=0.0.0` |
 | `entry` | 字符串 | 是 | — | 入口文件，相对脚本根目录，不能是绝对路径 |
-| `terminal` | 字符串 | 否 | `"always"` | `never` / `always` / `auto` / `inverse`，见 [终端模式详解](./terminal-mode) |
+| `terminal` | 字符串 | 否 | `"always"` | `never` / `always` / `auto` / `inverse` / `box`，见 [终端模式详解](./terminal-mode) |
 | `concurrency` | 字符串 | 否 | `"single"` | `single` / `forward`，见 [单实例与并发](./single-instance) |
 | `binaries` | 数组 | 否 | `[]` | 外部命令行工具声明，见 [工具托管](./external-binaries) |
 

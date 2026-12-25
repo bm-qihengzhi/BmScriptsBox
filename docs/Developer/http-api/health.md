@@ -15,12 +15,14 @@ docVersion: 0.3.0
 
 脚本如果需要调用其他接口，可以先探一下这个地址，避免盒子没启动时请求失败。
 
+> 请求地址必须来自参数文件的 `environment.api_base`（端口默认 9527，但用户可自定义，**不要写死端口**）；下面示例中的 `$API_BASE` 表示该值。
+
 ---
 
 ## 请求
 
 ```bash
-curl http://127.0.0.1:9527/api/health
+curl "$API_BASE/api/health"
 ```
 
 ---

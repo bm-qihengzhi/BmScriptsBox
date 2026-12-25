@@ -9,7 +9,7 @@ from typing import List, Optional
 
 
 from app.data import ProjectGlobal, ScriptDatabase, ScriptEntity
-from app.servers.monitor import HotkeyManager
+from app.servers.monitor import HotkeyManager, canonical_hotkey, get_wake_hotkey
 from app.utils import BmError
 from app.utils.pinyin_search import PinyinSearchIndex
 
@@ -48,11 +48,19 @@ class HotkeyModel:
         ]
 
     def find_conflict(self, script_id: str, hotkey_key: str):
-        """查找快捷键冲突的脚本"""
+        """查找快捷键冲突的脚本（按规范化组合键比较）"""
+        key = canonical_hotkey(hotkey_key)
+        if not key:
+            return None
         for s in self.db.get_all_scripts():
-            if s.hotkey == hotkey_key and s.id != script_id:
+            if s.hotkey and canonical_hotkey(s.hotkey) == key and s.id != script_id:
                 return s
         return None
+
+    def conflicts_with_wake(self, hotkey_key: str) -> bool:
+        """是否与面板呼出组合快捷键冲突"""
+        wake = get_wake_hotkey()
+        return bool(wake) and canonical_hotkey(hotkey_key) == wake
 
     def save_hotkey(self, script_id: str, hotkey_key: str, overwrite: bool = False) -> None:
         """保存快捷键（校验 → 试注册 → 写库 → reload，失败回滚）"""
@@ -61,15 +69,19 @@ class HotkeyModel:
             raise BmError('hotkey.empty')
         if re.search(r'[\u4e00-\u9fa5]', hotkey_key):
             raise BmError('hotkey.cjk_not_allowed')
+        if self.conflicts_with_wake(hotkey_key):
+            raise BmError('hotkey.conflict_wake')
         self._assert_registerable(hotkey_key)
 
         prev = self.db.get_script_by_id(script_id)
         prev_key = prev.hotkey if prev else None
 
-        if overwrite:
-            conflict = self.find_conflict(script_id, hotkey_key)
-            if conflict:
-                self.db.update_status(conflict.id, 'hotkey', None)
+        conflict = self.find_conflict(script_id, hotkey_key)
+        if conflict and not overwrite:
+            raise BmError('hotkey.conflict_script',
+                          name=conflict.name or str(conflict.id))
+        if overwrite and conflict:
+            self.db.update_status(conflict.id, 'hotkey', None)
         self.db.update_status(script_id, 'hotkey', hotkey_key)
 
         try:
@@ -82,6 +94,11 @@ class HotkeyModel:
             except Exception:
                 pass
             raise
+        try:
+            from app.utils import backup_manager
+            backup_manager.request_auto_backup('hotkey')
+        except Exception:
+            pass
 
     @staticmethod
     def _assert_registerable(hotkey_key: str) -> None:
@@ -103,11 +120,21 @@ class HotkeyModel:
         """删除快捷键"""
         self.db.update_status(script_id,'hotkey',None)
         self.hotkey_manager.reload_hotkeys()
+        try:
+            from app.utils import backup_manager
+            backup_manager.request_auto_backup('hotkey')
+        except Exception:
+            pass
 
     def toggle_status(self, script_id: str, status: bool) -> None:
         """切换脚本状态"""
         self.db.update_status(script_id, 'hotkey_active',status)
         self.hotkey_manager.reload_hotkeys()
+        try:
+            from app.utils import backup_manager
+            backup_manager.request_auto_backup('hotkey')
+        except Exception:
+            pass
 
     def get_script_by_id(self, script_id: str) -> Optional[ScriptEntity]:
         """根据ID获取脚本"""

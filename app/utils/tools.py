@@ -43,6 +43,11 @@ class BmTools:
         return BmTools.get_root_path() / 'BmScripts' / script_id
 
     @staticmethod
+    def get_script_data_dir_path(script_id: str) -> Path:
+        """获取脚本持久数据目录路径（独立于脚本安装目录，升级/卸载不自动清理）"""
+        return BmTools.get_root_path() / 'BmData' / 'script_data' / script_id
+
+    @staticmethod
     def get_temp_context(file_path: str) -> List[str]:
         """
         获取文件中一行一行的内容，返回列表
@@ -108,7 +113,8 @@ class BmTools:
                 language = "zh_CN" if BmTools.is_chinese_env() else "en_US"
             ProjectGlobal.LANGUAGE = language
             XI18N.set_language(language)
-            ProjectGlobal.PROXIES = configs.get("PROXIES", ProjectGlobal.PROXIES)
+            from app.utils.proxy import merge_default_proxies
+            ProjectGlobal.PROXIES = merge_default_proxies(configs.get("PROXIES"))
 
     # --- 待删队列：处理无法立即删除的目录（启动时重试） ---
 

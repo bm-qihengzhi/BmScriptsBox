@@ -19,7 +19,7 @@ from app.servers.models.model_manager import ModelManager
 
 # 盒子自带工具，永不清理（与 PackagesManager 安装名对应，小写比较）
 CORE_WHITELIST = {'uv', 'python', 'tkinter', 'pwsh', 'node', 'pnpm', 'webview-cli',
-                  'webview_cli'}
+                  'webview_cli', 'htmlinvoke', 'html_invoke'}
 
 _CREATE_NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
@@ -67,9 +67,14 @@ class ResourceCleaner:
     # --- 引用集 ---
 
     def _collect_refs(self):
-        """返回 (bin_refs: {name_lower: [version_req,...]}, model_ids: set)"""
+        """返回 (bin_refs, model_ids, script_ids)
+
+        model_ids 只来自脚本 TOML 的声明；按需下载的模型没有声明，
+        需要靠清单里的 owners（script_id）来保留，所以把已装脚本 id 一并返回。
+        """
         bin_refs = {}
         model_ids = set()
+        script_ids = set()
         try:
             scripts = self._all_scripts()
         except Exception as e:
@@ -82,10 +87,13 @@ class ResourceCleaner:
                 name = (b.get('name') or '').strip().lower()
                 if name:
                     bin_refs.setdefault(name, []).append((b.get('version') or '').strip())
+            sid = str(getattr(s, 'id', '') or '')
+            if sid:
+                script_ids.add(sid)
             for m in (getattr(s, 'models_schema', None) or []):
                 if isinstance(m, dict) and m.get('repo_id'):
                     model_ids.add(m['repo_id'])
-        return bin_refs, model_ids
+        return bin_refs, model_ids, script_ids
 
     @staticmethod
     def _all_scripts():
@@ -153,21 +161,34 @@ class ResourceCleaner:
         delete_roots -= keep_roots
         return {'versions': delete_versions, 'roots': delete_roots, 'keep_roots': keep_roots}
 
-    def _plan_models(self, model_ids):
+    def _plan_models(self, model_ids, script_ids=None):
+        """未被任何已安装脚本引用的模型。
+
+        引用来源有两种：脚本 TOML 的 models 声明，或清单 owners（按需下载时登记）。
+        owners 里的脚本若已卸载（不在 script_ids 中），该引用自然失效。
+        """
+        owners_ok = set(script_ids or ())
         data = self.models.iter_installed()
-        repo_ids = [rid for rid in data.keys() if rid not in model_ids]
+        repo_ids = []
+        for rid, info in data.items():
+            if rid in model_ids:
+                continue
+            owners = (info or {}).get('owners') or {}
+            if any(oid in owners_ok for oid in owners):
+                continue
+            repo_ids.append(rid)
         return {'repo_ids': repo_ids}
 
     # --- 扫描（预览）---
 
     def scan(self) -> dict:
-        bin_refs, model_ids = self._collect_refs()
+        bin_refs, model_ids, script_ids = self._collect_refs()
 
         plan_b = self._plan_binaries(bin_refs)
         bin_bytes = sum(_path_size(r) for r in plan_b['roots'])
         bin_names = sorted(plan_b['versions'].keys())
 
-        plan_m = self._plan_models(model_ids)
+        plan_m = self._plan_models(model_ids, script_ids)
         model_bytes = sum(_path_size(self.models.base_path / rid) for rid in plan_m['repo_ids'])
 
         uv_ok = self.packages.find_installed('uv') is not None
@@ -184,7 +205,7 @@ class ResourceCleaner:
     # --- 执行清理 ---
 
     def clean(self) -> dict:
-        bin_refs, model_ids = self._collect_refs()
+        bin_refs, model_ids, script_ids = self._collect_refs()
         freed = 0
         failures = []
         removed = {'binaries': [], 'models': [], 'shims': []}
@@ -228,7 +249,7 @@ class ResourceCleaner:
                 self._remove_shim(shim_target, removed, failures)
 
         # 4) 模型
-        plan_m = self._plan_models(model_ids)
+        plan_m = self._plan_models(model_ids, script_ids)
         for repo_id in plan_m['repo_ids']:
             p = self.models.base_path / repo_id
             size = _path_size(p)

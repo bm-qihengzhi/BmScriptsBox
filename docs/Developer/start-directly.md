@@ -102,4 +102,4 @@ A：未配置 `params_form` 时恒为空。配置了 `params_form` 时，`data` 
 
 - 参数文件的三段契约 → [参数注入](./parameter-passing)
 - 运行界面怎么弹 → [自动生成运行界面](./auto-generated-ui)
-- terminal 四种模式 → [终端模式详解](./terminal-mode)
+- terminal 五种模式 → [终端模式详解](./terminal-mode)

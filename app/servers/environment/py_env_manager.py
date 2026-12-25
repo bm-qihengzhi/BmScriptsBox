@@ -101,13 +101,66 @@ class PyEnvManager(QObject):
         # 清理过期构建缓存，防止 python38.dll 与 python310.dll 冲突
         self._clean_uv_build_cache(script_path)
 
-        # 执行 uv sync（流式，逐行发射进度）
+        # 执行 uv sync（流式，逐行发射进度）；镜像被限流（403/429）时按回退链换源重试
         cmd_args = ['sync', '--python', str(venv_python)]
-        self._run_uv_streaming(cmd_args, script_path,
-                               XI18N.x_tr("Sync dependencies"), timeout)
+        chain = getattr(self.package, 'PIP_INDEX_CHAIN', ())
+        start = self._index_start_offset(chain)
+        last_error = None
 
-        self._emit_progress("依赖包安装完成")
-        return True
+        for offset in range(start, len(chain)):
+            label, url = chain[offset]
+            if offset > start:
+                self._emit_progress(f"镜像源不可用，正在切换到 {label}...")
+            self.package.set_uv_index(url)
+            try:
+                self._run_uv_streaming(cmd_args, script_path,
+                                       XI18N.x_tr("Sync dependencies"), timeout)
+            except Exception as exc:
+                last_error = exc
+                if offset == len(chain) - 1 or not self._is_mirror_error():
+                    raise
+                BM_LOG.warning(f"依赖同步失败（{label}），尝试下一个源: {exc}")
+                continue
+
+            self._last_good_index = offset
+            if offset != 0:
+                BM_LOG.info(f"已切换到可用源: {label} ({url})")
+            self._emit_progress("依赖包安装完成")
+            return True
+
+        if last_error is not None:
+            raise last_error
+        return False
+
+    _last_good_index = 0
+
+    def _index_start_offset(self, chain) -> int:
+        """上次成功的源优先，避免每次安装先撞一次被限流的镜像。
+
+        跨进程也有效：配置里写着的就是上次成功切换到的源。
+        """
+        if not chain:
+            return 0
+        current = ''
+        try:
+            current = self.package.current_uv_index()
+        except Exception:
+            current = ''
+        if current:
+            for idx, (_label, url) in enumerate(chain):
+                if url == current:
+                    return idx
+        return min(getattr(self, '_last_good_index', 0), len(chain) - 1)
+
+    def _is_mirror_error(self) -> bool:
+        """判断上次 uv 失败是否属于"镜像不可用"（限流/拒连），这类才值得换源"""
+        text = (getattr(self, '_last_uv_error', '') or '').lower()
+        if not text:
+            return False
+        markers = ('403', 'forbidden', '429', 'too many requests',
+                   'access denied', 'connection reset', 'connection aborted',
+                   'eof occurred', 'sslerror')
+        return any(m in text for m in markers)
 
     def _clean_uv_build_cache(self, cwd: Path):
         """清理 uv 构建缓存目录，避免跨 Python 版本的构建沙箱冲突"""
@@ -343,7 +396,8 @@ class PyEnvManager(QObject):
                 BM_LOG.error(f"stdout:\n{stdout_text.strip()}")
             if stderr_text.strip():
                 BM_LOG.error(f"stderr:\n{stderr_text.strip()}")
-            error_msg = self._parse_error_from_text(stderr_text or stdout_text)
+            # 保留原始输出去判"镜像不可用"，供上层换源重试
+            self._last_uv_error = stderr_text or stdout_text
             raise BmError('env.task.failed', task=task_name)
 
     def _parse_error_details(self, result: subprocess.CompletedProcess) -> str:

@@ -14,7 +14,22 @@ from typing import Any, List, Optional
 from app.utils.log_manager import BM_LOG
 from app.utils.tools import BmTools
 
-DEFAULT_API_BASE = "http://127.0.0.1:9527"
+DEFAULT_API_PORT = 9527
+DEFAULT_API_BASE = f"http://127.0.0.1:{DEFAULT_API_PORT}"
+
+
+def get_http_port() -> int:
+    """本地 HTTP 端口固定 9527。
+
+    右键菜单 DLL（存量用户无法热替换）写死请求 127.0.0.1:9527，
+    开放自定义端口会导致右键启动失效，因此忽略配置中的 http_port。
+    """
+    return DEFAULT_API_PORT
+
+
+def get_api_base() -> str:
+    """当前盒子本地 HTTP 地址（始终按配置端口生成，脚本应通过 environment.api_base 获取）"""
+    return f"http://127.0.0.1:{get_http_port()}"
 
 
 def _collect_script_binaries(script_id: str) -> dict:
@@ -61,19 +76,32 @@ def _collect_script_binaries(script_id: str) -> dict:
         return {}
 
 
-def build_launch_env(script_id: str, api_base: str = DEFAULT_API_BASE,
+def build_launch_env(script_id: str, api_base: str = None,
                      script_dir: str = None, invoke_mode: str = "manual") -> dict:
     """
     构造注入脚本 environment 段的盒子上下文（脚本只读，供其作为联动发起方连回盒子）。
     invoke_mode：'manual'（手动触发，默认）/ 'node'（以节点形式被调用，须自动运行并写回信封）。
     不含身份 token，链接门禁收敛在 /api/link 的 is_node 校验。
     另注入 binaries：脚本声明过的外部二进制可执行文件绝对路径（{声明名: {命令名: 路径}}）。
+    注入 data_dir：脚本持久数据目录（BmData/script_data/<script_id>/），启动前自动创建。
     """
+    if not api_base:
+        api_base = get_api_base()
+    data_dir = ''
+    if script_id:
+        try:
+            data_dir_path = BmTools.get_script_data_dir_path(script_id)
+            data_dir_path.mkdir(parents=True, exist_ok=True)
+            data_dir = str(data_dir_path)
+        except Exception as e:
+            BM_LOG.warning(f"创建脚本数据目录失败 {script_id}: {e}")
+            data_dir = str(BmTools.get_script_data_dir_path(script_id))
     env = {
         "api_base": api_base,
         "task_id": uuid.uuid4().hex,
         "script_id": script_id,
         "script_dir": script_dir or str(BmTools.get_script_dir_path(script_id)),
+        "data_dir": data_dir,
         "invoke_mode": invoke_mode,
     }
     bins = _collect_script_binaries(script_id)

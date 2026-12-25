@@ -10,11 +10,11 @@ import ctypes
 import importlib.util
 import random
 
-from PySide6.QtCore import QObject, QSize, QTimer
+from PySide6.QtCore import QObject, QSize, Qt, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
-from xsideui import XIcon, tr
+from xsideui import XIcon, XI18N, tr
 
 from app.utils import BM_LOG, BmNotify, BmTools
 from app.view.config_center import NavId
@@ -50,7 +50,10 @@ class ApplicationShell(QObject):
         self._pending_update = None
         self._update_window = None
         self._update_check = None
+        self._poll_notified_version = None
         self._scripts_cache = []
+        self._auto_script_update_work = None
+        self._scheduled_work = None
         self.scripts_page = None
         self.market_page = None
         self.scheduled_widget = None
@@ -73,9 +76,18 @@ class ApplicationShell(QObject):
         try:
             from app.cloud.works.script_update_badge import ScriptUpdateBadgeChecker
             self._update_badge = ScriptUpdateBadgeChecker(self)
-            self._update_badge.updates_available.connect(self._on_script_updates)
+            self._update_badge.updates_checked.connect(self._on_script_updates_checked)
         except Exception:
             self._update_badge = None
+        self._script_update_timer = QTimer(self)
+        self._script_update_timer.setInterval(6 * 60 * 60 * 1000)
+        self._script_update_timer.timeout.connect(self._refresh_script_updates)
+        self._script_update_timer.start()
+        # 程序更新：常驻运行期间每 6 小时轮询一次（启动检查仍由 WorkerManager 负责）
+        self._app_update_timer = QTimer(self)
+        self._app_update_timer.setInterval(6 * 60 * 60 * 1000)
+        self._app_update_timer.timeout.connect(self._poll_app_updates)
+        self._app_update_timer.start()
         self.settings_controller.script_updates_changed.connect(
             self._on_script_updates)
 
@@ -90,18 +102,52 @@ class ApplicationShell(QObject):
             self._rebuild_tray_menu)
         self.settings_controller.install_finished.connect(
             self.on_install_finished)
+        self.settings_controller.restart_requested.connect(self.restart_app)
 
         self._init_presenter_signals()
+        self._init_script_run_window()
         self._create_system_tray()
         BmNotify.initialize(self.launcher)
+        # 在 Flask 启动前探测固定端口，避免把盒子自己误判为占用者
+        if self._detect_http_port_conflict():
+            QTimer.singleShot(1000, self._notify_http_port_conflict)
         self.presenter.start()
         QTimer.singleShot(0, self._start_scripts)
+        QTimer.singleShot(1000, self._start_scheduled_work)
+        QTimer.singleShot(1500, self._ensure_htmlinvoke)
         QTimer.singleShot(5000, self._refresh_script_updates)
+        QTimer.singleShot(8000, self._startup_backup_and_check)
         if self.market_catalog is not None:
             QTimer.singleShot(random.randint(3000, 30000),
                               self.market_catalog.sync_if_stale)
 
     # ---------- 启动 / 关闭 ----------
+
+    @staticmethod
+    def _detect_http_port_conflict() -> bool:
+        """Flask 启动前探测固定端口是否被外部程序占用"""
+        import socket
+        from app.utils.parameter_generate import get_http_port
+        port = get_http_port()
+        probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            probe.bind(('127.0.0.1', port))
+            return False
+        except OSError:
+            return True
+        finally:
+            probe.close()
+
+    def _notify_http_port_conflict(self):
+        from app.utils.parameter_generate import get_http_port
+        port = get_http_port()
+        msg = XI18N.x_tr(
+            'Local HTTP port %1 is occupied. The Explorer context menu will not work. '
+            'Close the program using port %1 and restart the app.'
+        ).replace('%1', str(port))
+        BM_LOG.error(msg)
+        BmNotify().show_error_notify(
+            msg, in_window=True, duration=8000, show_close=True)
 
     def launch(self):
         from app.data.database import ConfigDatabase
@@ -117,6 +163,13 @@ class ApplicationShell(QObject):
     def _start_scripts(self):
         self._script_presenter.load_scripts()
 
+    @staticmethod
+    def _ensure_htmlinvoke():
+        """确保 HtmlInvoke 共享窗口服务已安装并预热热窗口池（best-effort）"""
+        from app.utils import htmlinvoke
+        if htmlinvoke.ensure_installed():
+            htmlinvoke.start_daemon()
+
     def _on_scripts_loaded(self, scripts):
         self._scripts_cache = list(scripts or [])
         if self.scripts_page is not None:
@@ -126,12 +179,26 @@ class ApplicationShell(QObject):
         if self._closed:
             return
         self._closed = True
+        app_timer = getattr(self, '_app_update_timer', None)
+        if app_timer is not None:
+            app_timer.stop()
         if self._update_check is not None:
             try:
                 self._update_check.stop()
             except Exception:
                 pass
             self._update_check = None
+        auto_update = getattr(self, '_auto_script_update_work', None)
+        if auto_update is not None:
+            try:
+                if auto_update.isRunning():
+                    auto_update.quit()
+                    if not auto_update.wait(1000):
+                        auto_update.terminate()
+                        auto_update.wait(1000)
+            except RuntimeError:
+                pass
+            self._auto_script_update_work = None
         self.launcher.hide()
         self.config.hide()
         if self._update_window is not None:
@@ -139,11 +206,12 @@ class ApplicationShell(QObject):
             self._update_window = None
         if hasattr(self, 'tray'):
             self.tray.hide()
-        if self.scheduled_widget is not None:
+        if self._scheduled_work is not None:
             try:
-                self.scheduled_widget.presenter.scheduled_work.stop()
+                self._scheduled_work.stop()
             except Exception as exc:
                 BM_LOG.error("定时任务关闭失败: %s" % exc)
+            self._scheduled_work = None
         self.config.shutdown()
         self.settings_controller.shutdown()
         self.launcher.shutdown()
@@ -153,7 +221,52 @@ class ApplicationShell(QObject):
             self.market_catalog.shutdown()
         from app.servers.scripts import ScriptRunner
         ScriptRunner.terminate_all()
+        from app.utils import htmlinvoke
+        htmlinvoke.stop_daemon()
         QApplication.quit()
+
+    def restart_app(self):
+        """重启软件：先拉起等待当前进程退出的辅助进程，再优雅退出当前进程"""
+        import os
+        import subprocess
+        import sys
+        try:
+            from app.utils import backup_manager
+            backup_manager.create_auto_backup('settings')
+        except Exception as exc:
+            BM_LOG.warning(f"重启前自动备份失败: {exc}")
+        try:
+            root = BmTools.get_root_path()
+            exe = sys.executable
+            args = '' if getattr(sys, 'frozen', False) else f'"{root / "main.py"}"'
+            command = (
+                "$p = Get-Process -Id $env:BM_RESTART_PID -ErrorAction SilentlyContinue; "
+                "if ($p) { $p.WaitForExit(30000) | Out-Null }; "
+                "Start-Process -FilePath $env:BM_RESTART_EXE "
+                + ("-ArgumentList $env:BM_RESTART_ARGS " if args else "")
+                + "-WorkingDirectory $env:BM_RESTART_CWD"
+            )
+            env = os.environ.copy()
+            env.update({
+                'BM_RESTART_PID': str(os.getpid()),
+                'BM_RESTART_EXE': str(exe),
+                'BM_RESTART_ARGS': args,
+                'BM_RESTART_CWD': str(root),
+            })
+            creationflags = 0x08000000 if sys.platform == 'win32' else 0
+            subprocess.Popen(
+                ['powershell.exe', '-NoProfile', '-WindowStyle', 'Hidden',
+                 '-Command', command],
+                env=env, creationflags=creationflags,
+            )
+        except Exception as exc:
+            BM_LOG.error("重启准备失败: %s" % exc)
+            try:
+                BmNotify().show_error_notify(tr('Restart failed'), in_window=True)
+            except Exception:
+                pass
+            return
+        self.close_app()
 
     # ---------- 窗口切换 ----------
 
@@ -255,23 +368,111 @@ class ApplicationShell(QObject):
         from app.view.fast_text_ui import FastTextWidget
         return FastTextWidget()
 
+    def _start_scheduled_work(self):
+        """随应用启动定时任务调度器（与定时任务页生命周期解耦）"""
+        if self._scheduled_work is not None:
+            return self._scheduled_work
+        from app.works.work_scheduled import ScheduledWork
+        self._scheduled_work = ScheduledWork()
+        self._scheduled_work.ready.connect(self._on_scheduler_ready)
+        self._scheduled_work.failed.connect(self._on_scheduler_failed)
+        self._scheduled_work.start()
+        return self._scheduled_work
+
+    def _on_scheduler_ready(self):
+        if self.scheduled_widget is not None:
+            try:
+                self.scheduled_widget.presenter.get_tasks()
+            except Exception as exc:
+                BM_LOG.warning(f"调度器就绪后刷新任务列表失败: {exc}")
+
+    def _on_scheduler_failed(self, message):
+        """调度器启动失败时显式告知用户，避免静默失效"""
+        BM_LOG.error(f"定时任务调度器启动失败: {message}")
+        BmNotify().show_error_notify(
+            XI18N.x_tr('Scheduled task scheduler failed to start: %1')
+            .replace('%1', str(message)),
+            in_window=True, duration=6000, show_close=True)
+
     def _create_scheduler_page(self):
         if self.scheduled_widget is None:
             from app.view.scheduled_ui import ScheduledWidget
-            self.scheduled_widget = ScheduledWidget()
+            self.scheduled_widget = ScheduledWidget(
+                scheduled_work=self._start_scheduled_work())
         return self.scheduled_widget
 
     def on_install_finished(self, data: dict):
         if data.get('state'):
             self._script_presenter.refresh_scripts()
 
-    def _refresh_script_updates(self):
+    def _refresh_script_updates(self, force: bool = False):
         checker = getattr(self, '_update_badge', None)
         if checker is not None:
-            checker.check()
+            checker.check(force=force)
+
+    def on_script_auto_update_changed(self, enabled: bool):
+        if enabled:
+            self.config.set_script_updates(False)
+        self._refresh_script_updates(force=True)
+
+    def _on_script_updates_checked(self, remote_data, count):
+        from app.cloud.works.script_update_badge import is_script_auto_update_enabled
+        if is_script_auto_update_enabled():
+            self.config.set_script_updates(False)
+            if count > 0:
+                self._start_auto_script_update(remote_data)
+            return
+        self._on_script_updates(count)
+
+    def _start_auto_script_update(self, remote_data):
+        work = getattr(self, '_auto_script_update_work', None)
+        if work is not None:
+            try:
+                if work.isRunning():
+                    return
+            except RuntimeError:
+                pass
+            self._auto_script_update_work = None
+        from app.cloud.works.script_update_badge import select_updatable_scripts
+        from app.cloud.works.update_work import UpdateScriptsWork
+        from app.data import ProjectGlobal
+        local_scripts = self._scripts_cache or ProjectGlobal.safe_get('SCRIPTS') or []
+        try:
+            with ProjectGlobal.RUNNING_SCRIPTS_LOCK:
+                running = set(ProjectGlobal.RUNNING_SCRIPTS)
+        except Exception:
+            running = set()
+        updatable = select_updatable_scripts(remote_data, local_scripts, running)
+        if not updatable:
+            return
+        BM_LOG.info(f"自动更新脚本开始: {len(updatable)} 个")
+        work = UpdateScriptsWork(updatable, parent=self)
+        work.finished.connect(self._on_auto_script_update_finished)
+        work.finished.connect(lambda _data=None, w=work: w.deleteLater())
+        self._auto_script_update_work = work
+        work.start()
+
+    def _on_auto_script_update_finished(self, data=None):
+        self._auto_script_update_work = None
+        if isinstance(data, dict):
+            BM_LOG.info(f"自动更新脚本结束: {data.get('msg', '')}")
+        try:
+            self._script_presenter.refresh_scripts()
+        except Exception as exc:
+            BM_LOG.warning(f"自动更新后刷新脚本列表失败: {exc}")
+        self.config.set_script_updates(False)
 
     def _on_script_updates(self, count):
+        from app.cloud.works.script_update_badge import is_script_auto_update_enabled
+        if is_script_auto_update_enabled():
+            self.config.set_script_updates(False)
+            return
         self.config.set_script_updates(count > 0)
+        # 后台检查在启动器/搜索面板可见时也要提示，而不只是配置中心导航圆点
+        if count > 0 and self.launcher.isVisible():
+            BmNotify().show_warning_notify(
+                XI18N.x_tr('%1 scripts have updates').replace('%1', str(count)),
+                in_window=True, duration=3000, show_close=True)
 
     def on_login_badge(self, needs_login):
         status = 'danger' if needs_login else 'success'
@@ -337,6 +538,48 @@ class ApplicationShell(QObject):
         self.presenter.stop_login.connect(self._on_stop_login)
         self.presenter.show_update.connect(self._on_show_update)
         self.presenter.login_window.connect(self._on_login_window)
+
+    MAX_CASCADE_WINDOWS = 6     # 级联错位的窗口数，超过后叠在同一格
+    CASCADE_STEP = 28
+
+    def _init_script_run_window(self):
+        """terminal="box" 的脚本运行窗口：一次运行一个窗口，互不影响"""
+        from app.servers.scripts.run_bridge import get_run_bridge
+        self._run_windows = {}
+        bridge = get_run_bridge()
+        bridge.run_started.connect(self._on_script_run_started)
+        bridge.run_finished.connect(self._on_script_run_finished)
+
+    def _on_script_run_started(self, run_id, script_id, name, icon=''):
+        from app.view.script_ui.script_run_win import ScriptRunWindow
+        window = ScriptRunWindow()
+        window.setAttribute(Qt.WA_DeleteOnClose, True)
+        window.destroyed.connect(lambda *_: self._run_windows.pop(run_id, None))
+        self._run_windows[run_id] = window
+        window.begin(run_id, script_id, name, icon)
+        # XDialog 显示时会自己居中，所以定位必须放在 show 之后
+        self._place_run_window(window, len(self._run_windows) - 1)
+
+    def _place_run_window(self, window, index: int):
+        """屏幕居中；多个窗口依次向右下错开，避免完全重叠"""
+        screen = QApplication.primaryScreen()
+        if screen is None:
+            return
+        avail = screen.availableGeometry()
+        window.adjustSize()
+        offset = (index % self.MAX_CASCADE_WINDOWS) * self.CASCADE_STEP
+        x = avail.left() + (avail.width() - window.width()) // 2 + offset
+        y = avail.top() + (avail.height() - window.height()) // 2 + offset
+        x = min(x, avail.right() - window.width() - 10)
+        y = min(y, avail.bottom() - window.height() - 10)
+        x = max(avail.left() + 10, x)
+        y = max(avail.top() + 10, y)
+        window.move(int(x), int(y))
+
+    def _on_script_run_finished(self, run_id, success, code, elapsed, cancelled, detail=''):
+        window = self._run_windows.get(run_id)
+        if window is not None:
+            window.finish(run_id, success, code, elapsed, cancelled, detail)
 
     def _on_activate_search(self):
         modal = QApplication.activeModalWidget()
@@ -429,8 +672,36 @@ class ApplicationShell(QObject):
             BM_LOG.error("检查更新失败: %s" % exc)
             BmNotify().show_error_notify(str(exc))
 
+    def _poll_app_updates(self):
+        """常驻期间每 6 小时轮询程序更新，发现新版本直接弹更新窗口。"""
+        if self._closed:
+            return
+        if self._update_check is not None and self._update_check.isRunning():
+            return
+        try:
+            from app.cloud.works import CheckUpdateWork
+            self._update_check = CheckUpdateWork(self)
+            self._update_check.update_signal.connect(self._on_update_polled)
+            self._update_check.finished.connect(
+                lambda: setattr(self, '_update_check', None))
+            self._update_check.start()
+        except Exception as exc:
+            self._update_check = None
+            BM_LOG.warning(f"轮询程序更新失败: {exc}")
+
+    def _on_update_polled(self, data):
+        if not data.get('has_updates'):
+            return
+        version = data.get('remote_version')
+        # 同一版本只弹一次，避免常驻期间每 6 小时重复打扰
+        if version and version == self._poll_notified_version:
+            return
+        self._poll_notified_version = version
+        self._on_update_checked(data)
+
     def _on_update_checked(self, data):
         if data.get('has_updates'):
+            self._poll_notified_version = data.get('remote_version')
             self._do_show_update(data)
         elif data.get('gate_reason'):
             # 跨运行时 / 版本跨度过大 / 清单过新：引导下载完整安装包
@@ -443,6 +714,8 @@ class ApplicationShell(QObject):
                 in_window=True)
 
     def _on_show_update(self, data: dict):
+        if data.get('has_updates'):
+            self._poll_notified_version = data.get('remote_version')
         window = self._visible_window()
         if self._tray_started or window is None or window.isMinimized():
             self._pending_update = data
@@ -503,7 +776,25 @@ class ApplicationShell(QObject):
         elif window.isVisible():
             window.hide()
 
+    def _startup_backup_and_check(self):
+        """启动后台：数据库完整性自检 + 每日自动备份（失败不影响使用）"""
+        try:
+            from app.utils import backup_manager
+            ok, message = backup_manager.check_database_integrity()
+            if not ok:
+                BM_LOG.critical(f"数据库完整性检查失败: {message}")
+                BmNotify().show_error_notify(
+                    XI18N.x_tr('Database integrity check failed: %1').replace('%1', message))
+            backup_manager.maybe_create_daily_backup()
+        except Exception as exc:
+            BM_LOG.warning(f"启动备份/数据库检查失败: {exc}")
+
     def _on_update_completed(self, save_dir: str):
+        try:
+            from app.utils import backup_manager
+            backup_manager.create_auto_backup('before_update', force=True)
+        except Exception as exc:
+            BM_LOG.warning(f"更新前自动备份失败: {exc}")
         self.presenter.start_update(save_dir)
 
     def _visible_window(self):

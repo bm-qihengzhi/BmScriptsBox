@@ -90,11 +90,14 @@ class NodeEnvManager(QObject):
         # 准备环境变量：将 Node 路径注入 PATH 头部
         env = self._get_isolated_env()
 
-        # 构建命令：使用 --reporter append-only 减少不必要的动画输出，适合日志记录
+        # 构建命令：--reporter append-only 减少动画输出；网络抖动的重试参数只能走
+        # 命令行——pnpm 11 起 .npmrc 只认 registry/auth/TLS/proxy，其它设置会被忽略
         cmd = [
             str(self.pnpm_path),
             'install',
-            '--reporter', 'append-only'
+            '--reporter', 'append-only',
+            '--fetch-retries', '3',
+            '--fetch-timeout', '60000',
         ]
         process = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

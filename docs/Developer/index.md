@@ -22,6 +22,7 @@ docVersion: 0.3.0
 | **把脚本变成软件** | 自动装运行时、装依赖，脚本直接可运行 | [5 分钟快速上手](./quick-start) → [脚本运行机制](./run-mechanism) |
 | **多场景触发** | 右键菜单、快捷键、超级复制、搜索触发、定时任务，一键接入 | [右键菜单](./context-menu) / [快捷键](./hotkey) / [超级复制](./quick-copy) / [搜索触发](./search-trigger) |
 | **免写 GUI** | 声明参数，盒子自动生成运行设置界面 | [自动生成运行界面](./auto-generated-ui) |
+| **HTML 窗口服务** | 盒子原生自带开源 WebView 工具，任意语言脚本用 HTML 写界面，无需声明下载 | [HTML 窗口服务](./html-window) |
 | **数据进出** | 选中文件、剪贴板文本自动传进脚本，结果自动回传 | [参数注入](./parameter-passing) → [输入输出契约](./io-contract) |
 | **环境一键就绪** | 7 种语言、外部工具、AI 模型全部自动下载配置 | [环境配置](./environment-config) |
 | **脚本协作** | 脚本调脚本，组合出复合功能 | [脚本联动](./script-linking) |
@@ -43,6 +44,7 @@ docVersion: 0.3.0
 | 控制脚本弹不弹窗口 | [终端模式详解](./terminal-mode) |
 | 让 GUI 脚本接收后续触发参数 | [单实例与并发](./single-instance) |
 | 让用户运行前配置参数 | [自动生成运行界面](./auto-generated-ui) |
+| 给脚本写一个自定义图形界面 | [HTML 窗口服务](./html-window) |
 | 用第三方库 / 外部工具 | [环境配置](./environment-config) → [工具托管](./external-binaries) |
 | 脚本要用到 AI 模型 | [模型管理](./model-download) |
 | 脚本定时自动运行 | [定时任务](./scheduled-task) |

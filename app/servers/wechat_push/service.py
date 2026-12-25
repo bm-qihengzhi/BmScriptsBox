@@ -242,7 +242,7 @@ class WechatPushService:
                       else '二维码已刷新（第 %d 张），请重新扫码…' % refresh_count)
 
             res = self._wait_confirmation(qrcode, deadline, on_status, ask_verify_code, _abort)
-            BM_LOG.info('[微信推送] 本轮等待结束，结果字段=%s' % sorted(res.keys()))
+            BM_LOG.debug('[微信推送] 本轮等待结束，结果字段=%s' % sorted(res.keys()))
             if res.get('cancelled'):
                 return {'ok': False, 'error': '已取消'}
             if res.get('bot_token'):
@@ -280,7 +280,7 @@ class WechatPushService:
                 time.sleep(1)
                 continue
             if r:
-                BM_LOG.info('[微信推送] 扫码状态归一化结果=%s' % sorted(r.keys()))
+                BM_LOG.debug('[微信推送] 扫码状态归一化结果=%s' % sorted(r.keys()))
             for key in ('bot_token', 'login_error', 'already_connected', 'expired', 'verify_code_blocked'):
                 if r.get(key):
                     return r

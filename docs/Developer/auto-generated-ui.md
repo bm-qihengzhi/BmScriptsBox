@@ -23,7 +23,7 @@ docVersion: 0.3.0
 - 需要**多个界面**（向导式、多步骤流程）
 - 需要实时展示处理进度
 
-这类脚本需要**自己写 GUI**（tkinter / WinForms / HTML），自动生成界面不适用。
+这类脚本需要**自己写 GUI**（tkinter / WinForms / HTML），自动生成界面不适用。其中用 HTML 写界面可以直接使用盒子提供的[HTML 窗口服务](./html-window)，无需自己装 WebView 控件库或管理窗口进程。
 :::
 
 ---
@@ -253,4 +253,5 @@ A：改完 TOML 需要**重新安装 / 更新**脚本，UI 才会刷新。
 
 - 数据输入与 `pick` 本地路径选择器的完整规则 → [输入输出契约](./io-contract)
 - 运行参数 `[[bmscriptsbox.params]]` 的所有字段 → [运行参数](./params)
+- 强交互脚本自己写界面 → [HTML 窗口服务](./html-window)
 - 不弹窗的自动场景 → [定时任务](./scheduled-task)、[脚本联动](./script-linking)

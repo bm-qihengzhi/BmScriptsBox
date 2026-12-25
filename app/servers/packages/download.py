@@ -17,6 +17,7 @@ from xsideui import XI18N
 from app.data import ProjectGlobal
 from app.utils import BmError, BM_LOG
 from app.utils.region import is_china
+from app.utils.proxy import probe_and_sort_sources
 
 
 class _SlowDownload(RuntimeError):
@@ -89,30 +90,50 @@ class XDownLoad(QObject):
             BM_LOG.info("使用国内镜像下载地址")
             base.append(cn_url)
         proxies = self._build_proxy_urls(down_url) if is_github else []
+        # 回退源剔除 cn_url：它一旦失效（证书过期/404/域名失效），
+        # 不能让坏源继续留在每一轮重试里拖垮整体下载
+        fallback = proxies + [down_url] if is_github else [down_url]
 
         if self._is_china:
             # 中国区：镜像 → GitHub代理 → 原始链接，一次跑完
             sources = base + proxies + [down_url]
             try:
-                return self._run_mudl(sources, filename, save_dir, is_github, watchdog=True)
-            except _SlowDownload:
-                BM_LOG.info("多源下载过慢，回退到 镜像+直连 重试")
-                return self._run_mudl(base + [down_url], filename, save_dir,
+                return self._run_mudl(sources, filename, save_dir, is_github,
+                                      watchdog=True, direct_url=down_url)
+            except (_SlowDownload, RuntimeError) as exc:
+                if fallback == sources:
+                    BM_LOG.warning("无国内镜像可剔除，跳过无效重试")
+                    raise
+                BM_LOG.info(f"国内镜像下载失败或过慢（{exc}），剔除镜像后重试")
+                # 回退时禁用直连优先，让代理源有机会接管
+                return self._run_mudl(fallback, filename, save_dir,
                                       is_github, watchdog=False)
 
-        # 非中国区：直连优先（挂梯子时通常可直连）；github 慢速/失败后带代理源重试一次
+        # 非中国区：同样把代理与直连一起交给预检测速，不靠地区猜测用户网络。
+        # 例如开了 TUN + 规则模式时出口 IP 在境外，但 codeload 可能没走隧道；
+        # 实测预检能直接挑出可用通路，无需用户自己改代理规则。
+        first_sources = base + proxies + [down_url]
         try:
-            return self._run_mudl(base + [down_url], filename, save_dir,
-                                  is_github, watchdog=True)
-        except RuntimeError:
+            return self._run_mudl(first_sources, filename, save_dir,
+                                  is_github, watchdog=True,
+                                  direct_url=down_url)
+        except (_SlowDownload, RuntimeError):
             if not is_github:
+                if not base:
+                    raise
+                BM_LOG.info("直连下载失败，剔除国内镜像后重试")
+                return self._run_mudl([down_url], filename, save_dir,
+                                      is_github, watchdog=False)
+            if fallback == first_sources:
+                BM_LOG.warning("无国内镜像可剔除、无代理源可切换，跳过无效重试")
                 raise
-            BM_LOG.info("直连下载失败或过慢，切换 GitHub 代理源重试")
-            return self._run_mudl(base + proxies + [down_url], filename, save_dir,
+            BM_LOG.info("直连下载失败或过慢，剔除国内镜像并切换 GitHub 代理源重试")
+            return self._run_mudl(fallback, filename, save_dir,
                                   is_github, watchdog=False)
 
     def _run_mudl(self, sources: list, filename: str, save_dir: Path,
-                  is_github: bool, watchdog: bool = True) -> str:
+                  is_github: bool, watchdog: bool = True,
+                  direct_url: str = None) -> str:
         """执行一次 MUDL 下载并返回保存路径，失败抛 RuntimeError"""
         save_path = save_dir / filename
 
@@ -120,7 +141,15 @@ class XDownLoad(QObject):
         for s in sources:
             if s not in deduped:
                 deduped.append(s)
-        sources = deduped[:self.MAX_SOURCES]
+        candidates = deduped[:self.MAX_SOURCES]
+        sources = probe_and_sort_sources(candidates, direct_url=direct_url)
+        if sources == [direct_url] and len(candidates) > 1:
+            BM_LOG.info(
+                f"直连预检达标，优先直连下载（跳过 {len(candidates) - 1} 个代理源）")
+        elif len(sources) < len(candidates):
+            BM_LOG.info(
+                f"预检剔除 {len(candidates) - len(sources)} 个不可用源，"
+                f"保留 {len(sources)} 个")
 
         self.download_progress.emit({
             'status': True,
