@@ -38,7 +38,8 @@ class WorkerManager(QObject):
 
     def start_delay_works(self):
         """统一启动后台延迟线程（耗时服务，3秒后执行）"""
-        from app.servers.monitor import get_mouse_monitor, get_double_monitor, get_hotkey_manager
+        from app.servers.monitor import (get_mouse_monitor, get_double_monitor,
+                                         get_hotkey_manager, get_wake_hotkey_monitor)
         from .work_http import FlaskWork
 
         def _step(name, func):
@@ -64,6 +65,11 @@ class WorkerManager(QObject):
             hm.start()
             hm.hotkey_triggered.connect(self._on_hotkey)
 
+        def _start_wake_hotkey():
+            wm = get_wake_hotkey_monitor()
+            wm.start()
+            wm.triggered.connect(self._on_activate)
+
         def _start_http():
             self.http_work = FlaskWork()
             self.http_work.signals.show_notify.connect(self._on_notify)
@@ -73,6 +79,7 @@ class WorkerManager(QObject):
 
         _step("鼠标中键监听", _start_mouse)
         _step("双击按键监听", _start_double)
+        _step("组合快捷键唤醒", _start_wake_hotkey)
         _step("全局热键", _start_hotkey)
         _step("本地 HTTP 服务", _start_http)
 
@@ -99,9 +106,10 @@ class WorkerManager(QObject):
         if self.scheduled_work:
             self.scheduled_work.stop()
         try:
-            from app.servers.monitor import get_mouse_monitor, get_double_monitor, get_hotkey_manager, get_clipboard_monitor
+            from app.servers.monitor import get_mouse_monitor, get_double_monitor, get_hotkey_manager, get_clipboard_monitor, get_wake_hotkey_monitor
             get_mouse_monitor().stop()
             get_double_monitor().stop()
+            get_wake_hotkey_monitor().stop()
             get_hotkey_manager().stop()
             get_clipboard_monitor().stop()
         except ImportError:

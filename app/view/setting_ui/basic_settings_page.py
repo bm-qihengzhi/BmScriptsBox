@@ -8,13 +8,13 @@ SPDX-License-Identifier: LicenseRef-Commons-Clause
 """
 from functools import partial
 
-from PySide6.QtCore import Signal
-from PySide6.QtWidgets import QFrame, QVBoxLayout, QWidget
+from PySide6.QtCore import QTimer, Signal
+from PySide6.QtWidgets import QFileDialog, QFrame, QVBoxLayout, QHBoxLayout, QWidget
 from click import style
 
-from xsideui import (IconName, XButtonVariant, XColor, XComboBox, XGroupCard,
-                     XLabel, XLineEdit, XLoadingMask, XMessageBox, XPushButton,
-                     XScrollArea, XSize, XSwitch, tr, XI18N, theme_manager)
+from xsideui import (IconName, XButtonVariant, XCheckBox, XColor, XComboBox, XGroupCard,
+                     XLabel, XLineEdit, XLoadingMask, XMessageBox, XPopover, XPushButton,
+                     XScrollArea, XSize, XSpinBox, XSwitch, XTabWidget, tr, XI18N, theme_manager)
 
 from app.data import ProjectGlobal
 from app.utils import BM_LOG, BmNotify, BmTools
@@ -31,14 +31,40 @@ class BasicSettingsPage(QWidget):
         self._loading = None
         self._scan_thread = None
         self._clean_thread = None
+        self._restore_work = None
+        self._restore_loading = None
+        self._wake_hotkey = ''
         self._setup_ui()
         self._connect_signals()
 
-    def _setup_ui(self):
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(11, 11, 11, 11)
-        layout.setSpacing(20)
+    def _make_help_button(self, content: str) -> XPushButton:
+        btn = XPushButton(icon=IconName.HELP, variant=XButtonVariant.TEXT,
+                          color=XColor.SECONDARY, size=XSize.MINI)
+        try:
+            XPopover.show_popover(
+                btn, content, placement=XPopover.Placement.TOP,
+                trigger=XPopover.Trigger.HOVER)
+        except Exception as exc:
+            BM_LOG.warning(f"创建帮助气泡失败: {exc}")
+        return btn
 
+    def _make_label_with_help(self, label_text: str, help_text: str):
+        row = QWidget()
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(4)
+        lay.addWidget(XLabel(label_text), 0)
+        help_btn = self._make_help_button(help_text)
+        lay.addWidget(help_btn, 0)
+        lay.addStretch(1)
+        return row, help_btn
+
+    @staticmethod
+    def _make_scroll_tab():
+        page = QWidget()
+        page_layout = QVBoxLayout(page)
+        page_layout.setContentsMargins(0, 11, 0, 0)
+        page_layout.setSpacing(0)
         setting_area = XScrollArea()
         setting_area.setWidgetResizable(True)
         setting_area.set_scrollbar_visible(False, False)
@@ -47,9 +73,22 @@ class BasicSettingsPage(QWidget):
         frame_layout = QVBoxLayout(frame)
         frame_layout.setContentsMargins(0, 0, 0, 0)
         frame_layout.setSpacing(10)
+        page_layout.addWidget(setting_area, 1)
+        return page, frame_layout
 
+    def _setup_ui(self):
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(11, 11, 11, 11)
+        layout.setSpacing(20)
 
-        frame_layout.addWidget(XLabel(tr("Basic Config"), style=XLabel.Style.H3))
+        self.settings_tabs = XTabWidget()
+        basic_tab, basic_layout = self._make_scroll_tab()
+        data_tab, data_layout = self._make_scroll_tab()
+        self.settings_tabs.addTab(basic_tab, tr('Basic Config'))
+        self.settings_tabs.addTab(data_tab, tr('Data Management'))
+        layout.addWidget(self.settings_tabs, 0)
+
+        frame_layout = basic_layout
         self.basic_setting_card = XGroupCard(title=tr('Launch on Startup'))
         frame_layout.addWidget(self.basic_setting_card)
         self.auto_start_switch = XSwitch(size=XSize.SMALL, text_on='',
@@ -57,6 +96,28 @@ class BasicSettingsPage(QWidget):
         self.auto_start_switch.setObjectName('follow_start')
         self.basic_setting_card.addWidget(
             self.auto_start_switch, target=XGroupCard.CardPosition.HEADER, stretch=0)
+
+
+
+        theme_group = self.basic_setting_card.add_group()
+        self.basic_setting_card.addWidget(
+            XLabel(tr('Theme Settings')), group_index=theme_group.index,
+            stretch=1)
+        self.theme_combo = XComboBox(size=XSize.SMALL)
+        self.theme_combo.addItems(['light', 'dark'])
+        self.theme_combo.setMinimumWidth(100)
+        self.basic_setting_card.addWidget(
+            self.theme_combo, group_index=theme_group.index, stretch=0)
+
+        language_group = self.basic_setting_card.add_group()
+        self.basic_setting_card.addWidget(
+            XLabel(tr('Language Settings')), group_index=language_group.index,
+            stretch=1)
+        self.language_combo = XComboBox(size=XSize.SMALL)
+        self.language_combo.addItems(['Chinese', 'English'])
+        self.language_combo.setMinimumWidth(100)
+        self.basic_setting_card.addWidget(
+            self.language_combo, group_index=language_group.index, stretch=0)
 
         mouse_group = self.basic_setting_card.add_group()
         self.basic_setting_card.addWidget(
@@ -89,48 +150,155 @@ class BasicSettingsPage(QWidget):
         self.basic_setting_card.addWidget(
             self.hotkey_combo, group_index=hotkey_group.index, stretch=0)
 
-        theme_group = self.basic_setting_card.add_group()
+        wake_group = self.basic_setting_card.add_group()
         self.basic_setting_card.addWidget(
-            XLabel(tr('Theme Settings')), group_index=theme_group.index,
-            stretch=1)
-        self.theme_combo = XComboBox(size=XSize.SMALL)
-        self.theme_combo.addItems(['light', 'dark'])
-        self.theme_combo.setMinimumWidth(100)
+            XLabel(tr('Hotkey Wake-up (Combination)')),
+            group_index=wake_group.index, stretch=1)
+        self.wake_hotkey_label = XLabel(tr('Not set'))
+        self.wake_record_btn = XPushButton(
+            text=tr('Record'), size=XSize.SMALL, color=XColor.PRIMARY,
+            variant=XButtonVariant.FILLED, icon=IconName.KEYBOARD)
+        self.wake_clear_btn = XPushButton(
+            text=tr('Clear'), size=XSize.SMALL, color=XColor.DANGER,
+            variant=XButtonVariant.FILLED, icon=IconName.CLEAR)
+        wake_controls = QWidget()
+        wake_lay = QHBoxLayout(wake_controls)
+        wake_lay.setContentsMargins(0, 0, 0, 0)
+        wake_lay.setSpacing(8)
+        wake_lay.addWidget(self.wake_hotkey_label)
+        wake_lay.addWidget(self.wake_record_btn)
+        wake_lay.addWidget(self.wake_clear_btn)
         self.basic_setting_card.addWidget(
-            self.theme_combo, group_index=theme_group.index, stretch=0)
+            wake_controls, group_index=wake_group.index, stretch=0)
 
-        language_group = self.basic_setting_card.add_group()
+
+
+        port_group = self.basic_setting_card.add_group()
+        port_label_row, self.port_help_btn = self._make_label_with_help(
+            tr('Local HTTP Service Port'),
+            tr('Local HTTP API port is fixed at 9527 because the Explorer context menu depends on it.\nScripts should read api_base from injected parameters.'))
         self.basic_setting_card.addWidget(
-            XLabel(tr('Language Settings')), group_index=language_group.index,
+            port_label_row, group_index=port_group.index, stretch=1)
+        self.http_port_spin = XSpinBox(size=XSize.SMALL)
+        self.http_port_spin.setRange(1024, 65535)
+        self.http_port_spin.setValue(9527)
+        self.http_port_spin.setMinimumWidth(90)
+        self.http_port_spin.setEnabled(False)
+        self.http_port_btn = XPushButton(
+            text=tr('Save and Restart'), size=XSize.SMALL, color=XColor.PRIMARY,
+            variant=XButtonVariant.FILLED)
+        self.http_port_btn.setVisible(False)
+        port_controls = QWidget()
+        port_lay = QHBoxLayout(port_controls)
+        port_lay.setContentsMargins(0, 0, 0, 0)
+        port_lay.setSpacing(8)
+        port_lay.addWidget(self.http_port_spin)
+        port_lay.addWidget(self.http_port_btn)
+        self.basic_setting_card.addWidget(
+            port_controls, group_index=port_group.index, stretch=0)
+
+        auto_update_group = self.basic_setting_card.add_group()
+        auto_update_label_row, self.auto_update_help_btn = self._make_label_with_help(
+            tr('Auto Update Scripts'),
+            tr('Silently update market scripts when a new version is available; update prompts are hidden.\nRunning scripts are skipped and local scripts are never updated.'))
+        self.basic_setting_card.addWidget(
+            auto_update_label_row, group_index=auto_update_group.index,
             stretch=1)
-        self.language_combo = XComboBox(size=XSize.SMALL)
-        self.language_combo.addItems(['Chinese', 'English'])
-        self.language_combo.setMinimumWidth(100)
+        self.script_auto_update_switch = XSwitch(size=XSize.SMALL, text_on='', text_off='')
+        self.script_auto_update_switch.setObjectName('script_auto_update')
         self.basic_setting_card.addWidget(
-            self.language_combo, group_index=language_group.index, stretch=0)
+            self.script_auto_update_switch, group_index=auto_update_group.index,
+            stretch=0)
 
         proxy_group = self.basic_setting_card.add_group()
+        proxy_label_row, self.proxy_help_btn = self._make_label_with_help(
+            tr('Proxy Settings'),
+            tr('Configure mirror proxy URLs used when downloading scripts and external binaries from GitHub, not for package dependencies.'))
         self.basic_setting_card.addWidget(
-            XLabel(tr('Proxy Settings')), group_index=proxy_group.index,
-            stretch=1)
+            proxy_label_row, group_index=proxy_group.index, stretch=1)
         self.proxy_btn = XPushButton(
-            text=tr('Edit'), size=XSize.SMALL, color=XColor.TERTIARY,
+            text=tr('Edit'), size=XSize.SMALL, color=XColor.PRIMARY,
             variant=XButtonVariant.FILLED, icon=IconName.EDIT)
         self.basic_setting_card.addWidget(
             self.proxy_btn, group_index=proxy_group.index, stretch=0)
 
-        cache_group = self.basic_setting_card.add_group()
-        self.basic_setting_card.addWidget(
-            XLabel(tr('Resource Cleanup')), group_index=cache_group.index,
+
+        basic_layout.addStretch(1)
+
+        self.data_setting_card = XGroupCard(title=tr('Data Backup'))
+        data_layout.addWidget(self.data_setting_card)
+
+        self.export_backup_btn = XPushButton(
+            text=tr('Export Backup'), size=XSize.SMALL, color=XColor.PRIMARY,
+            variant=XButtonVariant.FILLED)
+        self.include_script_data_check = XCheckBox(
+            tr('Include script data'), checked=True)
+        backup_controls = QWidget()
+        backup_lay = QHBoxLayout(backup_controls)
+        backup_lay.setContentsMargins(0, 0, 0, 0)
+        backup_lay.setSpacing(8)
+        backup_lay.addWidget(self.include_script_data_check)
+        backup_lay.addWidget(self.export_backup_btn)
+        self.backup_help_btn = self._make_help_button(
+            tr('Export settings, hotkeys, scheduled tasks, context menu and script data\nto a zip archive. You can save it to a cloud sync folder for manual transfer.'))
+        self.data_setting_card.header_layout.insertWidget(1, self.backup_help_btn)
+        self.data_setting_card.addWidget(
+            backup_controls, target=XGroupCard.CardPosition.HEADER, stretch=0)
+
+        auto_backup_group = self.data_setting_card.add_group()
+        auto_label_row, self.auto_help_btn = self._make_label_with_help(
+            tr('Auto Backup'),
+            tr('Automatically back up after settings, hotkeys, context menu, script or task changes.\nAlso runs once daily on startup. Choose a folder such as a WebDAV sync directory.'))
+        self.data_setting_card.addWidget(
+            auto_label_row, group_index=auto_backup_group.index, stretch=1)
+        self.auto_backup_dir_btn = XPushButton(
+            text='', size=XSize.SMALL, color=XColor.PRIMARY,
+            variant=XButtonVariant.TEXT)
+        self.auto_backup_dir_btn.setMaximumWidth(320)
+        self.data_setting_card.addWidget(
+            self.auto_backup_dir_btn, group_index=auto_backup_group.index, stretch=0)
+        self.auto_backup_switch = XSwitch(size=XSize.SMALL, text_on='', text_off='')
+        self.auto_backup_switch.setObjectName('auto_backup_enabled')
+        self.data_setting_card.addWidget(
+            self.auto_backup_switch, group_index=auto_backup_group.index, stretch=0)
+        self._update_auto_backup_dir_display()
+
+        restore_group = self.data_setting_card.add_group()
+        restore_label_row, self.restore_help_btn = self._make_label_with_help(
+            tr('Data Restore'),
+            tr('Restore settings and script data from a backup archive.\nMarket scripts are installed or uninstalled by script ID automatically; local scripts are kept.\nThe current state is backed up first; the app will restart automatically after restoring.'))
+        self.data_setting_card.addWidget(
+            restore_label_row, group_index=restore_group.index, stretch=1)
+        self.restore_backup_btn = XPushButton(
+            text=tr('Restore Backup'), size=XSize.SMALL, color=XColor.PRIMARY,
+            variant=XButtonVariant.FILLED)
+        self.data_setting_card.addWidget(
+            self.restore_backup_btn, group_index=restore_group.index, stretch=0)
+
+        db_check_group = self.data_setting_card.add_group()
+        self.data_setting_card.addWidget(
+            XLabel(tr('Database Integrity')), group_index=db_check_group.index,
             stretch=1)
+        self.check_db_btn = XPushButton(
+            text=tr('Check Database'), size=XSize.SMALL, color=XColor.PRIMARY,
+            variant=XButtonVariant.FILLED)
+        self.data_setting_card.addWidget(
+            self.check_db_btn, group_index=db_check_group.index, stretch=0)
+
+        cache_group = self.data_setting_card.add_group()
+        clean_label_row, self.clean_help_btn = self._make_label_with_help(
+            tr('Resource Cleanup'),
+            tr('Clean unused caches, external binaries and downloaded models.\nUser scripts and script data (BmData/script_data) are not deleted.'))
+        self.data_setting_card.addWidget(
+            clean_label_row, group_index=cache_group.index, stretch=1)
         self.clean_cache_btn = XPushButton(
             text=tr('Clear'), size='small', color='danger',
             variant=XButtonVariant.FILLED, icon=IconName.CLEAR)
-        self.basic_setting_card.addWidget(
+        self.data_setting_card.addWidget(
             self.clean_cache_btn, group_index=cache_group.index, stretch=0)
 
-        log_group = self.basic_setting_card.add_group()
-        self.basic_setting_card.addWidget(
+        log_group = self.data_setting_card.add_group()
+        self.data_setting_card.addWidget(
             XLabel(tr('Log Management')), group_index=log_group.index,
             stretch=1)
         self.check_log_btn = XPushButton(
@@ -139,51 +307,47 @@ class BasicSettingsPage(QWidget):
         self.clear_log_btn = XPushButton(
             text=tr('Clear'), size='small', color='danger',
             variant=XButtonVariant.FILLED, icon=IconName.CLEAR)
-        self.basic_setting_card.addWidget(
+        self.data_setting_card.addWidget(
             self.check_log_btn, group_index=log_group.index, stretch=0)
-        self.basic_setting_card.addWidget(
+        self.data_setting_card.addWidget(
             self.clear_log_btn, group_index=log_group.index, stretch=0)
 
-
-        frame_layout.addWidget(XLabel(tr("Resource Management"), style=XLabel.Style.H3) )
-        self.group_card = XGroupCard(title=tr('Environment Variables:'))
-        frame_layout.addWidget(self.group_card)
-        self.group_card.add_group()
-        self.group_card.add_group()
-
+        env_group = self.data_setting_card.add_group()
+        self.data_setting_card.addWidget(
+            XLabel(tr('Environment Variables')), group_index=env_group.index,
+            stretch=1)
         self.venv_lineedit = XLineEdit()
-        self.venv_lineedit.setMinimumWidth(420)
+        self.venv_lineedit.setMinimumWidth(320)
         self.venv_lineedit.setReadOnly(True)
         self.venv_lineedit.setText(
             str(BmTools.get_root_path() / 'BmPackages' / 'bin'))
-        self.group_card.addWidget(
-            self.venv_lineedit, target=XGroupCard.CardPosition.HEADER, stretch=0)
+        self.data_setting_card.addWidget(
+            self.venv_lineedit, group_index=env_group.index, stretch=0)
 
-        self.group_card.addWidget(
-            XLabel(tr('User Scripts Path:')),
-            target=XGroupCard.CardPosition.GROUP, group_index=0, stretch=1)
+        scripts_path_group = self.data_setting_card.add_group()
+        self.data_setting_card.addWidget(
+            XLabel(tr('Script Directory')), group_index=scripts_path_group.index,
+            stretch=1)
         self.scripts_lineedit = XLineEdit()
-        self.scripts_lineedit.setMinimumWidth(420)
+        self.scripts_lineedit.setMinimumWidth(320)
         self.scripts_lineedit.setReadOnly(True)
         self.scripts_lineedit.setText(
             str(BmTools.get_root_path() / 'BmScripts'))
-        self.group_card.addWidget(
-            self.scripts_lineedit, target=XGroupCard.CardPosition.GROUP,
-            group_index=0, stretch=0)
+        self.data_setting_card.addWidget(
+            self.scripts_lineedit, group_index=scripts_path_group.index, stretch=0)
 
-        self.group_card.addWidget(
-            XLabel(tr('Global Cache Path:')),
-            target=XGroupCard.CardPosition.GROUP, group_index=1, stretch=1)
+        cache_path_group = self.data_setting_card.add_group()
+        self.data_setting_card.addWidget(
+            XLabel(tr('Cache Directory')), group_index=cache_path_group.index,
+            stretch=1)
         self.cache_lineedit = XLineEdit()
-        self.cache_lineedit.setMinimumWidth(420)
+        self.cache_lineedit.setMinimumWidth(320)
         self.cache_lineedit.setReadOnly(True)
         self.cache_lineedit.setText(
             str(BmTools.get_root_path() / 'BmPackages' / 'BmCache'))
-        self.group_card.addWidget(
-            self.cache_lineedit, target=XGroupCard.CardPosition.GROUP,
-            group_index=1, stretch=0)
-
-        layout.addWidget(setting_area, 1)
+        self.data_setting_card.addWidget(
+            self.cache_lineedit, group_index=cache_path_group.index, stretch=0)
+        data_layout.addStretch(1)
 
     def _connect_signals(self):
         presenter = self.presenter
@@ -192,9 +356,19 @@ class BasicSettingsPage(QWidget):
         self.start_tray_switch.clicked.connect(
             partial(presenter.update_setting, name='start_to_tray'))
         self.auto_start_switch.clicked.connect(presenter.add_to_startup)
+        self.script_auto_update_switch.clicked.connect(
+            partial(presenter.update_setting, name='script_auto_update'))
         self.hotkey_combo.currentIndexChanged.connect(presenter.update_hotkey)
+        self.wake_record_btn.clicked.connect(self._record_wake_hotkey)
+        self.wake_clear_btn.clicked.connect(self._clear_wake_hotkey)
+        self.http_port_btn.clicked.connect(self._apply_http_port)
         self.check_log_btn.clicked.connect(presenter.check_log)
         self.clear_log_btn.clicked.connect(presenter.clear_log)
+        self.auto_backup_switch.clicked.connect(self._on_auto_backup_switch_clicked)
+        self.auto_backup_dir_btn.clicked.connect(self._choose_auto_backup_dir)
+        self.export_backup_btn.clicked.connect(self._export_backup)
+        self.restore_backup_btn.clicked.connect(self._restore_backup)
+        self.check_db_btn.clicked.connect(self._check_database)
         self.clean_cache_btn.clicked.connect(self._start_clean_resources)
         self.proxy_btn.clicked.connect(self._open_proxy_win)
         self.language_combo.currentIndexChanged.connect(
@@ -208,11 +382,25 @@ class BasicSettingsPage(QWidget):
         self.middle_click_switch.setChecked(bool(config.get('mouse_middle')))
         self.start_tray_switch.setChecked(bool(config.get('start_to_tray')))
         self.auto_start_switch.setChecked(bool(config.get('follow_start')))
+        self.script_auto_update_switch.setChecked(
+            bool(config.get('script_auto_update', True)))
+        self.auto_backup_switch.setChecked(bool(config.get('auto_backup_enabled', True)))
+        backup_dir = str(config.get('auto_backup_dir') or '').strip()
+        if not backup_dir:
+            backup_dir = str(BmTools.get_root_path() / 'BmData' / 'backups')
+        self._auto_backup_dir = backup_dir
+        self._update_auto_backup_dir_display()
 
         self.hotkey_combo.blockSignals(True)
         hotkey = config.get('shortcut_key_rouse') or ['ctrl']
         self.hotkey_combo.setCurrentText(hotkey[0])
         self.hotkey_combo.blockSignals(False)
+
+        self._set_wake_hotkey_display(config.get('shortcut_key_wake') or '')
+
+        self.http_port_spin.blockSignals(True)
+        self.http_port_spin.setValue(9527)
+        self.http_port_spin.blockSignals(False)
 
         self.language_combo.blockSignals(True)
         self.language_combo.setCurrentIndex(
@@ -223,6 +411,183 @@ class BasicSettingsPage(QWidget):
         self.theme_combo.setCurrentIndex(
             0 if theme_manager.theme_name == 'light' else 1)
         self.theme_combo.blockSignals(False)
+
+    def _set_wake_hotkey_display(self, hotkey_key: str):
+        self._wake_hotkey = str(hotkey_key or '')
+        self.wake_hotkey_label.setText(self._wake_hotkey or tr('Not set'))
+
+    def _record_wake_hotkey(self):
+        from .wake_hotkey_dialog import WakeHotkeyDialog
+        dlg = WakeHotkeyDialog(current_key=getattr(self, '_wake_hotkey', ''),
+                               parent=self.window())
+        dlg.hotkey_confirmed.connect(self._on_wake_hotkey_confirmed)
+        dlg.exec()
+
+    def _on_wake_hotkey_confirmed(self, key: str):
+        ok, message = self.presenter.update_wake_hotkey(key)
+        if ok:
+            self._set_wake_hotkey_display(key)
+        else:
+            BmNotify().show_error_notify(message, in_window=True)
+
+    def _clear_wake_hotkey(self):
+        if not getattr(self, '_wake_hotkey', ''):
+            return
+        ok, message = self.presenter.update_wake_hotkey('')
+        if ok:
+            self._set_wake_hotkey_display('')
+        else:
+            BmNotify().show_error_notify(message, in_window=True)
+
+    def _apply_http_port(self):
+        port = int(self.http_port_spin.value())
+        ok, message, changed = self.presenter.update_http_port(port)
+        if not ok:
+            BmNotify().show_error_notify(message, in_window=True)
+            return
+        if not changed:
+            BmNotify().show_info_notify(tr('Port unchanged'), in_window=True)
+            return
+        self.presenter.restart_app()
+
+    def _update_auto_backup_dir_display(self):
+        enabled = self.auto_backup_switch.isChecked()
+        self.auto_backup_dir_btn.setVisible(enabled)
+        if not enabled:
+            return
+        path = getattr(self, '_auto_backup_dir', '') or str(
+            BmTools.get_root_path() / 'BmData' / 'backups')
+        display = path if len(path) <= 48 else '...' + path[-45:]
+        self.auto_backup_dir_btn.setText(display)
+        self.auto_backup_dir_btn.setToolTip(path)
+
+    def _choose_auto_backup_dir(self) -> bool:
+        current = getattr(self, '_auto_backup_dir', '') or str(
+            BmTools.get_root_path() / 'BmData' / 'backups')
+        path = QFileDialog.getExistingDirectory(
+            self.window(), tr('Auto Backup Directory'), current)
+        if not path:
+            return False
+        self.presenter.update_setting(path, name='auto_backup_dir')
+        self._auto_backup_dir = path
+        self._update_auto_backup_dir_display()
+        return True
+
+    def _on_auto_backup_switch_clicked(self, checked: bool):
+        if checked:
+            # 打开自动备份时先让用户选择输出目录；取消选择则保持关闭
+            if not self._choose_auto_backup_dir():
+                self.auto_backup_switch.blockSignals(True)
+                self.auto_backup_switch.setChecked(False)
+                self.auto_backup_switch.blockSignals(False)
+                self._update_auto_backup_dir_display()
+                return
+            self.presenter.update_setting(True, name='auto_backup_enabled')
+            self._update_auto_backup_dir_display()
+        else:
+            self.presenter.update_setting(False, name='auto_backup_enabled')
+            self._update_auto_backup_dir_display()
+
+    def _export_backup(self):
+        from datetime import datetime
+        from pathlib import Path
+        from app.utils import backup_manager
+        default = str(Path.home() / f'BmScriptsBox-backup-{datetime.now():%Y%m%d-%H%M%S}.zip')
+        path, _ = QFileDialog.getSaveFileName(
+            self.window(), tr('Export Backup'), default, 'Backup (*.zip)')
+        if not path:
+            return
+        try:
+            backup_manager.export_backup(
+                Path(path),
+                include_script_data=self.include_script_data_check.isChecked())
+            BmNotify().show_success_notify(
+                XI18N.x_tr('Backup exported: %1').replace('%1', str(path)),
+                in_window=True)
+        except Exception as exc:
+            BmNotify().show_error_notify(
+                XI18N.x_tr('Export backup failed: %1').replace('%1', str(exc)),
+                in_window=True)
+
+    def _restore_backup(self):
+        from app.utils import backup_manager
+        path, _ = QFileDialog.getOpenFileName(
+            self.window(), tr('Restore Backup'), '', 'Backup (*.zip)')
+        if not path:
+            return
+        try:
+            summary = backup_manager.get_backup_summary(path)
+            manifest = summary.get('manifest') or {}
+            text = (
+                XI18N.x_tr('Restore backup created at %1? Scripts: %2, Tasks: %3.\n'
+                           'The current state will be backed up first. After restoring, the app will restart automatically.')
+                .replace('%1', str(manifest.get('created_at') or '-'))
+                .replace('%2', str(summary.get('scripts', 0)))
+                .replace('%3', str(summary.get('tasks', 0)))
+            )
+            if not XMessageBox.ask(self, tr('Restore Backup'), text):
+                return
+            from app.works.work_backup import RestoreBackupWork
+            self._restore_loading = XLoadingMask.show_loading(
+                self, tr('Restoring backup...'))
+            work = RestoreBackupWork(
+                path,
+                restore_script_data=summary.get('script_data_files', 0) > 0,
+                sync_scripts=True,
+            )
+            work.consent_signal.connect(self._on_restore_consent)
+            work.finished_signal.connect(self._on_restore_finished)
+            work.finished.connect(work.deleteLater)
+            self._restore_work = work
+            work.start()
+        except Exception as exc:
+            if self._restore_loading is not None:
+                self._restore_loading.hide()
+                self._restore_loading = None
+            BmNotify().show_error_notify(
+                XI18N.x_tr('Restore backup failed: %1').replace('%1', str(exc)),
+                in_window=True)
+
+    def _on_restore_consent(self, payload):
+        try:
+            from app.view.script_ui.binary_consent_dialog import BinaryConsentDialog
+            dialog = BinaryConsentDialog(payload, parent=self.window())
+            dialog.exec()
+            allow, remember = dialog.get_result()
+        except Exception as exc:
+            BM_LOG.error(f"恢复备份二进制确认弹窗异常: {exc}")
+            allow, remember = False, False
+        payload['_result'] = {'allow': allow, 'remember': remember}
+        event = payload.get('_event')
+        if event is not None:
+            event.set()
+
+    def _on_restore_finished(self, data):
+        if self._restore_loading is not None:
+            self._restore_loading.hide()
+            self._restore_loading = None
+        self._restore_work = None
+        if data.get('state'):
+            BmNotify().show_success_notify(
+                tr('Restore completed, the app will restart'), in_window=True)
+            # 稍等片刻再重启，确保卸载脚本等清理动作收尾完成
+            QTimer.singleShot(1000, self.presenter.restart_app)
+        else:
+            message = str(data.get('message') or '')
+            BmNotify().show_error_notify(
+                XI18N.x_tr('Restore backup failed: %1').replace('%1', message),
+                in_window=True)
+
+    def _check_database(self):
+        from app.utils import backup_manager
+        ok, message = backup_manager.check_database_integrity()
+        if ok:
+            BmNotify().show_success_notify(
+                tr('Database integrity check passed'), in_window=True)
+        else:
+            BmNotify().show_error_notify(
+                XI18N.x_tr('Database integrity check failed: %1').replace('%1', message),
+                in_window=True)
 
     def _open_proxy_win(self):
         from .proxy_win_set import ProxyWidget

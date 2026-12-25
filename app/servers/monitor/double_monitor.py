@@ -100,7 +100,6 @@ class RouseMonitor(QObject):
 
         if self.press_count >= 2:
             self.double_key_triggered.emit()
-            BM_LOG.error(f"[双击唤醒] 触发 key={name}")
             self.press_count = 0
             self._last_press = 0.0
 

@@ -1,6 +1,6 @@
 ---
 title: 参数注入
-description: 不忙盒子脚本参数传递机制——JSON 参数文件三段契约（environment/data/params）、各字段说明（含外部工具路径注入）、多语言读取示例
+description: 不忙盒子脚本参数传递机制——JSON 参数文件三段契约（environment/data/params）、各字段说明（含外部工具路径与持久数据目录注入）、多语言读取示例
 status: 稳定
 docType: reference
 audience: 脚本开发者
@@ -78,6 +78,7 @@ input_type = "files"
         "task_id": "a1b2c3d4-...",
         "script_id": "afd522ed-0e2c-45f1-96c9-7ac02bb61639",
         "script_dir": "D:/BmScripts/afd522ed-...",
+        "data_dir": "D:/BmData/script_data/afd522ed-...",
         "binaries": {
             "imagemagick": { "magick": "D:/BmPackages/downloads/imagemagick/.../magick.exe" }
         },
@@ -99,14 +100,15 @@ input_type = "files"
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `workspace` | 字符串 | 系统临时目录 `%TEMP%` |
+| `workspace` | 字符串 | 系统临时目录 `%TEMP%`；仅用于本次运行的临时文件，不要在这里保存需要保留的数据 |
 | `invoke_mode` | 字符串 | 当前调用方式：`"manual"` 手动触发 / `"scheduled"` 定时任务触发 / `"node"` 以节点形式被调用。脚本据此判断自己该走交互还是自动化流程 |
 | `output_json` | 字符串或 null | 结果回传文件路径。**需要脚本回写结果时才非空**：被节点调用（`invoke_mode=node`）、或被定时任务调度用于记录执行结果时；普通手动触发为 `null` |
 | `encoding` | 字符串 | 固定为 `utf-8`，所有文件读写统一用此编码 |
-| `api_base` | 字符串 | 盒子本地 HTTP 地址 `http://127.0.0.1:9527` |
+| `api_base` | 字符串 | 当前配置的盒子本地 HTTP 地址（默认端口 9527，可在设置中修改）；**脚本必须从本字段读取请求地址，不要写死 `9527` 端口** |
 | `task_id` | 字符串 | 本次执行的唯一任务 ID |
 | `script_id` | 字符串 | 本脚本的 UUID |
-| `script_dir` | 字符串 | 本脚本的安装目录绝对路径 |
+| `script_dir` | 字符串 | 本脚本的安装目录绝对路径（存放脚本代码与运行环境） |
+| `data_dir` | 字符串 | 本脚本的**持久数据目录**绝对路径，位于盒子数据目录下的 `BmData/script_data/<script_id>/`。每次启动前盒子会自动创建该目录；与安装目录分离，脚本更新、卸载以及盒子升级不会自动删除其中的文件。适合保存需要长期保留的用户数据、配置等；并发读写由脚本自行保证。 |
 | `binaries` | 对象（可省略） | 脚本声明过外部二进制（`runtime.binaries`）时才出现；结构 `{声明名: {命令名: 绝对路径}}`，脚本按绝对路径调用。详见 [工具托管 · 脚本怎么拿工具路径](./external-binaries#脚本怎么拿工具路径) |
 
 > `invoke_mode` 是你判断"这次要不要按节点自动运行并写回信封"的依据，共三个值：
@@ -224,6 +226,7 @@ def main():
     lang = params["params"].get("language", "auto")     # 运行参数
     api_base = params["environment"]["api_base"]        # 需要联动时使用
     workspace = params["environment"]["workspace"]
+    data_dir = params["environment"]["data_dir"]        # 持久数据目录（自动创建，可长期保存）
     bins = params["environment"].get("binaries", {})    # 外部工具路径（声明过才有）
 
 if __name__ == "__main__":
@@ -280,6 +283,7 @@ paths := jsonData["data"]["video_paths"]
 - **参数载体**：临时 UUID JSON 文件，编码 `utf-8`
 - **入参位置**：命令行第一个参数 = JSON 文件路径（Node.js 是第二个）
 - **三段契约**：`environment` 盒子保留区（含 `api_base`）、`data` 业务数据、`params` 运行参数
+- **持久数据目录**：`environment.data_dir` 指向 `BmData/script_data/<脚本ID>/`，每次启动自动创建；与脚本安装目录分离，更新/卸载不会自动清理，适合保存需要保留的数据（`workspace` 是临时目录，不能存持久数据）
 - **键名约定**：`[[inputs]].name` → `data` 段键名
 - **数据类型**：`list`（路径数组）和 `str`（单条文本，`data` 中恒为单元素数组）
 - **inputs 限制**：最多声明 1 条，多条在安装时校验报错

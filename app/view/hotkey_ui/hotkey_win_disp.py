@@ -55,7 +55,8 @@ class HotkeyWidget(QWidget):
         self.main_layout.addLayout(header_container)
         self.table_widget = XTableWidget(style=XTableWidget.Style.DEFAULT, select_mode="row", hover_mode="row")
         self.table_widget.set_headers([tr('Name'), tr('Hotkey'), tr('Status'), tr('Usage')])
-        self.table_widget.set_column_widths([-1, 80, 60, 300])
+        # 快捷键列留足宽度，复杂组合（如 ctrl+shift+alt+f9）需完整显示
+        self.table_widget.set_column_widths([-1, 220, 60, 300])
         self.table_widget.setIconSize(QSize(24, 24))
         self.table_widget.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table_widget.customContextMenuRequested.connect(self._show_context_menu)

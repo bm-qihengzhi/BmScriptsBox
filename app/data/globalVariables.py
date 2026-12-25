@@ -34,6 +34,7 @@ class ProjectGlobal:
     RUNNING_SCRIPTS_LOCK = threading.Lock()
     RUNNING_SCRIPTS = set()
     PROXIES = [
+    "https://ghproxy.net",
     "https://gh-proxy.org/",
     "https://api.gitproxy.dev/",
     "https://v4.gh-proxy.org/",

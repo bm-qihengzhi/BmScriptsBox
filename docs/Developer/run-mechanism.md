@@ -66,7 +66,7 @@ python main.py "C:/Users/xxx/AppData/Local/Temp/a1b2c3d4.json"
 
 | 段 | 内容 | 谁写的 |
 | --- | --- | --- |
-| `environment` | 盒子信息（api_base、script_dir、invoke_mode…） | 盒子 |
+| `environment` | 盒子信息（api_base、script_dir、data_dir、invoke_mode…） | 盒子 |
 | `data` | 业务数据（选中的文件、剪贴板文本…） | 盒子 |
 | `params` | 运行参数（你声明的默认值 / 用户填的值） | 盒子 |
 

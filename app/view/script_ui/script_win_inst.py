@@ -337,9 +337,10 @@ class InstallScriptWindow(XDialog):
         # 检查是否是下载进度
         if "进度:" in text:
             # 移到文档末尾
-            cursor.movePosition(cursor.End)
-            cursor.movePosition(cursor.StartOfBlock)
-            cursor.movePosition(cursor.EndOfBlock, cursor.KeepAnchor)
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
+            cursor.movePosition(QTextCursor.MoveOperation.EndOfBlock,
+                                QTextCursor.MoveMode.KeepAnchor)
 
             # 检查最后一行是否包含“进度:”
             if "进度:" in cursor.selectedText():

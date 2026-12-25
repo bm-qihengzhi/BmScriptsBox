@@ -48,6 +48,7 @@ class SettingsController(QObject):
     script_updates_changed = Signal(int)
     install_finished = Signal(dict)
     language_changed = Signal()
+    restart_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)

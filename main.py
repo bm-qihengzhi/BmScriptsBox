@@ -4,6 +4,7 @@ Email: bmscriptsbox@163.com
 SPDX-License-Identifier: MIT
 SPDX-License-Identifier: LicenseRef-Commons-Clause
 """
+import os
 import sys
 import ctypes
 import faulthandler
@@ -20,10 +21,25 @@ if not getattr(sys, 'frozen', False):
 # 启动早期接管崩溃输出：windowed 版 exe 没有控制台，native 崩溃（如 DLL 缺失、
 # PySide6 与解释器版本不匹配）会直接静默退出，这里把栈写进 BmLogs/crash.log
 _CRASH_LOG = _ROOT / 'BmLogs' / 'crash.log'
+
+
+def _rotate_crash_log(max_bytes=2 * 1024 * 1024):
+    """crash.log 轮转：只保留当前与上一份，避免长期运行无限增长"""
+    try:
+        if _CRASH_LOG.exists() and _CRASH_LOG.stat().st_size > max_bytes:
+            backup = _CRASH_LOG.with_name('crash.log.1')
+            if backup.exists():
+                backup.unlink()
+            _CRASH_LOG.rename(backup)
+    except Exception:
+        pass
+
+
 try:
     _CRASH_LOG.parent.mkdir(parents=True, exist_ok=True)
+    _rotate_crash_log()
     _crash_stream = open(_CRASH_LOG, 'a', buffering=1, encoding='utf-8', errors='replace')
-    _crash_stream.write(f'\n===== {datetime.now():%Y-%m-%d %H:%M:%S} 启动 =====\n')
+    _crash_stream.write(f'\n===== {datetime.now():%Y-%m-%d %H:%M:%S} 启动 pid={os.getpid()} =====\n')
     _crash_stream.write(f'python {sys.version.split()[0]}  exe={sys.executable}\n')
     faulthandler.enable(file=_crash_stream, all_threads=True)
 except Exception:
@@ -168,6 +184,10 @@ except ImportError as exc:
 try:
     from app.view.shell.app_shell import ApplicationShell
     from app.utils.tools import BmTools
+    from app.utils.crash_guard import (
+        install_python_hooks, install_qt_message_handler,
+        write_lifecycle_marker,
+    )
 except Exception:
     _fatal('应用模块导入失败：\n\n' + traceback.format_exc())
 
@@ -194,6 +214,7 @@ def watch_console():
 
 def main():
     app_id = "BmScriptsBox_Unique_ID"
+    install_python_hooks()
 
     # 1. 预检查
     if BmTools.is_already_running(app_id):
@@ -203,6 +224,7 @@ def main():
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
+    install_qt_message_handler()
 
     # 3.  单例守护
     server = QLocalServer(app)  # 绑定到 app 自动销毁
@@ -224,7 +246,14 @@ def main():
     global main_window
     main_window = ApplicationShell()
     main_window.launch()
-    sys.exit(app.exec())
+    exit_code = app.exec()
+    write_lifecycle_marker(f'正常退出 pid={os.getpid()} code={exit_code}')
+    if _crash_stream is not None:
+        try:
+            _crash_stream.flush()
+        except Exception:
+            pass
+    sys.exit(exit_code)
 
 
 

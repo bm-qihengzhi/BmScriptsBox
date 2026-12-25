@@ -76,7 +76,7 @@ script_name = params.get("script_name", "")
 terminal = "never"
 ```
 
-定时任务本就该在后台安静跑完。四种模式的差异见 [终端模式详解](./terminal-mode)。
+定时任务本就该在后台安静跑完，所以一律用 `never`。其它模式（尤其 `box`）会在无人值守时弹窗口，不适合定时任务。五种模式的差异见 [终端模式详解](./terminal-mode)。
 
 ::: warning 调试别用 never
 `never` 模式下 stdout / stderr 被丢弃，你**看不到任何输出**，出错极难排查。先用 `always` 把逻辑跑通，确认无误再改回 `never`。

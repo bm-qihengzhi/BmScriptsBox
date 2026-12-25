@@ -222,6 +222,11 @@ class ContextManager:
             try:
                 config.setdefault("schemaVersion", _SCHEMA_VERSION)
                 self._atomic_write(config)
+                try:
+                    from app.utils import backup_manager
+                    backup_manager.request_auto_backup('context_menu')
+                except Exception:
+                    pass
                 return True
             except Exception as e:
                 BM_LOG.error(f"保存菜单配置失败: {e}")

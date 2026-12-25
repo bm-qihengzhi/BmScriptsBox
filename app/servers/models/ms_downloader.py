@@ -53,7 +53,7 @@ class ModelScopeDownloader:
             save_dir = dest_dir / Path(file_path).parent
             save_dir.mkdir(parents=True, exist_ok=True)
 
-            BM_LOG.info(f"[MS] 下载 ({downloaded + 1}/{total}): {file_path}")
+            BM_LOG.debug(f"[MS] 下载 ({downloaded + 1}/{total}): {file_path}")
             try:
                 xd = XDownLoad()
                 if progress_emitter:

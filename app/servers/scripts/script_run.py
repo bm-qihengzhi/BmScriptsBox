@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import webbrowser
 from pathlib import Path
 from typing import Dict, List, Tuple
@@ -162,6 +163,9 @@ class ScriptRunner:
 
         if lang == 'python':
             env.update({'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'})
+        # HtmlInvoke 共享窗口服务：私有端点 + 盒子 PID 看门狗注入所有脚本
+        from app.utils import htmlinvoke
+        env.update(htmlinvoke.build_env())
         return env
 
     def _cleanup(self, param: str):
@@ -210,7 +214,9 @@ class ScriptRunner:
         has_data = (terminal_mode in ('auto', 'inverse')
                     and self._param_has_data(params))
 
-        # 1. 解析管道与创建标志（四模式 + 联动覆盖统一到一处）
+        # 1. 解析管道与创建标志（五模式 + 联动覆盖统一到一处）
+        want_stream = False
+        started_at = time.time()
         if force_no_window or capture:
             # 模式 S: 联动覆盖 — 强制不弹窗，capture 时捕获输出
             stdout = subprocess.PIPE if capture else subprocess.DEVNULL
@@ -239,6 +245,14 @@ class ScriptRunner:
                 stdout = stderr = stdin = None
                 flags = CREATE_NEW_CONSOLE
                 want_capture = False
+        elif terminal_mode == 'box':
+            # 模式 E: 盒子内运行窗口。输出持续读走（避免写满管道卡死），
+            # 但只保留尾部一小段，失败时用来显示错误摘要
+            stdout = stderr = subprocess.PIPE
+            stdin = subprocess.DEVNULL
+            flags = CREATE_NO_WINDOW
+            want_capture = False
+            want_stream = True
         elif terminal_mode == 'inverse':
             # 模式 D: 与 auto 相反 -- 有数据弹窗，空数据静默
             if has_data:
@@ -266,6 +280,8 @@ class ScriptRunner:
         job = self._make_job(process)
         ScriptRunner.track_process(process, key, job)
         try:
+            if want_stream:
+                return self._run_box(script_id, process, started_at)
             if want_capture:
                 stdout_bytes, stderr_bytes = process.communicate()
                 out = self._smart_decode(stdout_bytes)
@@ -282,6 +298,79 @@ class ScriptRunner:
             raise BmError('script.launch.failed') from e
         finally:
             ScriptRunner.untrack_process(key)
+
+    def _run_box(self, script_id: str, process, started_at: float):
+        """盒子内运行：只关心开始/结束与退出码，不读取输出"""
+        import uuid
+        from .run_bridge import get_run_bridge
+
+        run_id = uuid.uuid4().hex
+        bridge = get_run_bridge()
+        name = ''
+        icon = ''
+        try:
+            db = self.db or ScriptDatabase()
+            info = db.get_script_by_id(script_id)
+            name = getattr(info, 'name', '') or ''
+            icon = getattr(info, 'icon', '') or ''
+        except Exception:
+            name = ''
+
+        tails = {"out": bytearray(), "err": bytearray()}
+        readers = [threading.Thread(target=self._drain_tail,
+                                    args=(process.stdout, tails["out"]), daemon=True),
+                   threading.Thread(target=self._drain_tail,
+                                    args=(process.stderr, tails["err"]), daemon=True)]
+        for t in readers:
+            t.start()
+
+        bridge.register(run_id, process)
+        bridge.run_started.emit(run_id, script_id, name, icon)
+        try:
+            code = process.wait()
+        finally:
+            for t in readers:
+                t.join(timeout=1.0)
+            cancelled = bridge.is_cancelled(run_id)
+            bridge.unregister(run_id)
+            detail = '' if (code == 0 or cancelled) else self._tail_detail(
+                bytes(tails["err"]), bytes(tails["out"]))
+            bridge.run_finished.emit(
+                run_id, code == 0 and not cancelled, code,
+                round(time.time() - started_at, 1), cancelled, detail)
+
+        # 把真实退出码传回调用方：定时任务/热键/HTTP 才能正确记录失败；
+        # 用户主动取消不算失败，避免取消后还弹"执行失败"
+        if code != 0 and not cancelled:
+            raise BmError('script.launch.failed')
+        return True, None, None
+
+    @staticmethod
+    def _drain_tail(pipe, buf: bytearray, limit: int = 8192):
+        """持续读走管道（防阻塞），只保留最后 limit 字节"""
+        try:
+            while True:
+                chunk = pipe.read(4096)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+                if len(buf) > limit * 2:
+                    del buf[:len(buf) - limit]
+        except Exception:
+            pass
+
+    def _tail_detail(self, err_bytes: bytes, out_bytes: bytes) -> str:
+        """失败摘要：stderr 优先，空则 stdout；取最后 3 行有效内容"""
+        for raw in (err_bytes, out_bytes):
+            if not raw:
+                continue
+            text = self._smart_decode(raw)
+            # 进度条常用回车覆盖同一行，先拆开再过滤，避免抓到半截进度
+            lines = [ln.strip() for ln in text.replace('\r', '\n').splitlines()]
+            lines = [ln for ln in lines if ln][-3:]
+            if lines:
+                return '\n'.join(ln[:120] for ln in lines)
+        return ''
 
     def run_script_sync(self, script_id: str, param: str, timeout: float = None) -> dict:
         """
@@ -409,8 +498,45 @@ class ScriptRunner:
         ScriptRunner._cli_cache[cache_key] = exe
         return exe
 
+    @staticmethod
+    def _resolve_html_icon(script, script_dir: Path) -> str:
+        """解析脚本图标；HtmlInvoke --icon 仅支持本地 PNG/ICO，非法时回退语言图标"""
+        from app.utils import htmlinvoke
+        source = script.icon or BmTools.get_language_icon_path(script.language)
+        candidate = Path(source)
+        if not candidate.is_absolute():
+            candidate = script_dir / candidate
+        if candidate.is_file() and candidate.suffix.lower() in ('.png', '.ico'):
+            return str(candidate)
+        lang_icon = BmTools.get_language_icon_path(script.language)
+        return lang_icon if Path(lang_icon).is_file() else htmlinvoke.get_logo()
+
     def _get_html_cmd(self, path: str, version: str) -> List[str]:
-        return ["webview-cli", path, '--width', str(self.HTML_WINDOW_WIDTH), '--height', str(self.HTML_WINDOW_HEIGHT)]
+        """html 脚本优先用 htmlinvoke open（daemon 托管），缺失时回退 webview-cli"""
+        from app.utils import htmlinvoke
+        script_path = Path(path)
+        script_id = script_path.parent.name
+        if htmlinvoke.is_ready():
+            title, icon = script_path.stem, htmlinvoke.get_logo()
+            try:
+                script = ScriptDatabase().get_script_by_id(script_id) if script_id else None
+                if script:
+                    title = script.name or title
+                    icon = self._resolve_html_icon(script, script_path.parent)
+            except Exception as exc:
+                BM_LOG.warning(f"读取 html 脚本信息失败 {script_id}: {exc}")
+            # 脚本目录名即 UUID，用作稳定窗口槽位：同脚本复用、不同脚本隔离
+            return ['htmlinvoke', 'open', path,
+                    '--title', title,
+                    '--width', str(self.HTML_WINDOW_WIDTH),
+                    '--height', str(self.HTML_WINDOW_HEIGHT),
+                    '--window-id', script_id or 'primary',
+                    '--watch-pid', str(os.getpid()),
+                    '--wait', '--wait-timeout-ms', '0',
+                    '--quiet',
+                    '--icon', icon]
+        return ["webview-cli", path, '--width', str(self.HTML_WINDOW_WIDTH),
+                '--height', str(self.HTML_WINDOW_HEIGHT)]
 
     def _get_python_cmd(self, path: str, version: str) -> List[str]:
         venv_python = Path(path).parent / '.venv' / 'Scripts' / 'python.exe'

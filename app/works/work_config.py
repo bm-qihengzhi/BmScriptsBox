@@ -31,7 +31,8 @@ class ConfigWork(QThread):
             except json.JSONDecodeError as e:
                 self.config_error.emit(f"配置文件解析失败: {e}")
                 return
-            ProjectGlobal.PROXIES = configs.get("PROXIES", ProjectGlobal.PROXIES)
+            from app.utils.proxy import merge_default_proxies
+            ProjectGlobal.PROXIES = merge_default_proxies(configs.get("PROXIES"))
             ProjectGlobal.LANGUAGE = configs.get("LANGUAGE", "zh_CN")
         self.config_loaded.emit()
 

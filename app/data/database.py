@@ -8,6 +8,7 @@ SPDX-License-Identifier: LicenseRef-Commons-Clause
 import functools
 import json
 import time
+import uuid
 from datetime import datetime
 from typing import  Any, List, Optional
 
@@ -16,6 +17,14 @@ from playhouse.shortcuts import model_to_dict
 from peewee import OperationalError
 from .model import db, Script, Config, Task, TaskRun, ScriptParamMemory, ensure_tables
 from .schemas import ScriptEntity
+
+
+def _request_auto_backup(reason: str):
+    try:
+        from app.utils import backup_manager
+        backup_manager.request_auto_backup(reason)
+    except Exception:
+        pass
 
 
 def _retry_on_lock(times: int = 3, base_delay: float = 0.2):
@@ -286,6 +295,7 @@ class ScriptDatabase:
             script_id=script_id,
             params=json.dumps(params or {}, ensure_ascii=False),
         )
+        _request_auto_backup('param_memory')
 
 
 class ConfigDatabase:
@@ -323,6 +333,7 @@ class TaskDatabase:
         ensure_tables()
         try:
             task = Task.create(
+                sync_id=task_data.get('sync_id') or uuid.uuid4().hex,
                 task_name=task_data['task_name'],
                 task_type=task_data['task_type'],
                 script_id=task_data['script_id'],
@@ -347,6 +358,7 @@ class TaskDatabase:
                 updated_time=datetime.now()
             )
 
+            _request_auto_backup('scheduled_task')
             return TaskDatabase._task_to_dict(task)
 
         except Exception as e:
@@ -399,6 +411,7 @@ class TaskDatabase:
 
             # 返回更新后的任务
             updated_task = Task.get(Task.task_id == task_id)
+            _request_auto_backup('scheduled_task')
             return TaskDatabase._task_to_dict(updated_task)
 
         except Exception as e:
@@ -443,6 +456,7 @@ class TaskDatabase:
         if task:
             TaskDatabase._delete_task_runs(task_id)
             task.delete_instance()
+            _request_auto_backup('scheduled_task')
             return True
         return False
 
@@ -454,6 +468,8 @@ class TaskDatabase:
             TaskDatabase._delete_task_runs(t.task_id)
         # 删除所有匹配的记录
         deleted_count = Task.delete().where(Task.script_id == script_id).execute()
+        if deleted_count > 0:
+            _request_auto_backup('scheduled_task')
         return deleted_count > 0
 
     @staticmethod
@@ -467,6 +483,7 @@ class TaskDatabase:
         task.is_active = not task.is_active
         task.updated_time = datetime.now()
         task.save()
+        _request_auto_backup('scheduled_task')
 
         return TaskDatabase._task_to_dict(task)
 

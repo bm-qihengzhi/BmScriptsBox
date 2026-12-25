@@ -167,6 +167,11 @@ class UninstallScriptWork(QThread):
             results['hotkeys'] = True
 
             # 通知 UI 刷新（脚本从列表消失）
+            try:
+                from app.utils import backup_manager
+                backup_manager.request_auto_backup('script_uninstall')
+            except Exception:
+                pass
             self.finished_signal.emit({'state': True, 'message': '卸载成功', 'script_id': script_id})
 
             # === 慢速路径：删目录（静默重试）===

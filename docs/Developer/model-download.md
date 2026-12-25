@@ -68,7 +68,7 @@ import json
 import requests
 
 payload = json.load(open(sys.argv[1], encoding='utf-8'))
-api_base = payload["environment"]["api_base"]     # http://127.0.0.1:9527
+api_base = payload["environment"]["api_base"]     # 实际端口由盒子配置决定，不要写死
 
 # 查询模型所在文件夹
 resp = requests.get(f"{api_base}/api/model/path", params={
@@ -140,28 +140,51 @@ files = ["*.safetensors", "*.json", "tokenizer.*"]
 
 ---
 
+## 运行时按需下载（多档模型）
+
+安装时声明的模型会被**全部**下载。如果脚本要按用户选择加载 small / mini / large 这类不同规模的模型，全量下载既慢又占空间。
+
+这种情况改用 [按需下载模型接口](./http-api/model-download)：脚本运行时调 `POST /api/model/download`，需要哪个下哪个，并且能拿到实时进度。
+
+```python
+resp = requests.post(f"{api_base}/api/model/download",
+                     json={"repo_id": repo_id, "script_id": script_id},
+                     stream=True, timeout=None)
+for line in resp.iter_lines(decode_unicode=True):
+    evt = json.loads(line)
+    if evt["event"] == "progress":
+        print(f'下载中 {evt["percent"]}%')
+    elif evt["event"] == "done":
+        model_dir = evt["path"]
+```
+
+按需下载同样会登记在 `BmModels.json` 的 `owners` 里，资源清理时按"是否还有脚本引用"决定是否删除。
+
+---
+
 ## 存储位置
 
 模型文件统一存储在盒子管理目录下：
 
 ```plaintext
 BmScriptsBox/
-  ├─ BmModels/
-  │   ├─ BAAI/
-  │   │   └─ bge-small-zh-v1.5/
-  │   │       ├─ model.safetensors
-  │   │       └─ config.json
-  │   └─ Qwen/
-  │       └─ Qwen2-0.5B-Instruct/
-  │           ├─ model-00001-of-00002.safetensors
-  │           ├─ model-00002-of-00002.safetensors
-  │           ├─ config.json
-  │           └─ tokenizer.json
+  ├─ BmPackages/
+  │   └─ BmModels/
+  │       ├─ BAAI/
+  │       │   └─ bge-small-zh-v1.5/
+  │       │       ├─ model.safetensors
+  │       │       └─ config.json
+  │       └─ Qwen/
+  │           └─ Qwen2-0.5B-Instruct/
+  │               ├─ model-00001-of-00002.safetensors
+  │               ├─ model-00002-of-00002.safetensors
+  │               ├─ config.json
+  │               └─ tokenizer.json
   └─ BmData/
-      └─ BmModels.json     # 模型下载清单
+      └─ BmModels.json     # 模型下载清单（含 files / owners）
 ```
 
-`BmModels.json` 记录所有已下载模型的信息，盒子据此判断模型是否已下载、是否需要重新下载。
+`BmModels.json` 记录所有已下载模型的信息（来源、路径、文件模式 `files`、引用它的脚本 `owners`），盒子据此判断模型是否已下载、是否需要重新下载，以及清理时是否还有脚本在用。
 
 ---
 
@@ -208,11 +231,15 @@ A：会。模型下载失败时，安装流程终止并回滚已创建的目录�
 A：不会。盒子检查 `BmModels.json` 清单，已下载则跳过，共享同一份文件。
 
 **Q：磁盘空间不足会怎样？**
-A：盒子检查剩余空间，不足 10GB 会终止安装。
+A：盒子检查剩余空间，不足 10GB 会终止安装；运行时按需下载则是剩余不足 1GB 时拒绝。
+
+**Q：安装时不想把所有档位的模型都下下来？**
+A：把模型从 TOML 里去掉（或只声明必用的），其余用 [按需下载接口](./http-api/model-download) 在运行时按用户选择下载。
 
 ---
 
 ## 相关文档
 
 - 查询模型路径接口 → [查询模型路径 · /api/model/path](./http-api/model-path)
+- 运行时按需下载 → [按需下载模型 · /api/model/download](./http-api/model-download)
 - 脚本语言与运行环境 → [环境配置](./environment-config)

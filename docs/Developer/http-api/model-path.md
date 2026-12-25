@@ -13,6 +13,8 @@ docVersion: 0.3.0
 
 根据 `repo_id` 查询本地已下载模型的**文件夹路径**。脚本拿到文件夹后，自行拼接具体模型文件名。
 
+> 请求地址必须来自参数文件的 `environment.api_base`（端口默认 9527，但用户可自定义，**不要写死端口**）；下面示例中的 `$API_BASE` 表示该值。
+
 模型的声明方式见 [模型管理](../model-download)。
 
 ---
@@ -20,7 +22,7 @@ docVersion: 0.3.0
 ## 请求
 
 ```bash
-GET http://127.0.0.1:9527/api/model/path?repo_id=BAAI/bge-small-zh-v1.5
+GET $API_BASE/api/model/path?repo_id=BAAI/bge-small-zh-v1.5
 ```
 
 **Query 参数**
@@ -32,7 +34,7 @@ GET http://127.0.0.1:9527/api/model/path?repo_id=BAAI/bge-small-zh-v1.5
 **请求示例**
 
 ```bash
-curl "http://127.0.0.1:9527/api/model/path?repo_id=tencent/Hy-MT2-1.8B-1.25Bit-GGUF"
+curl "$API_BASE/api/model/path?repo_id=tencent/Hy-MT2-1.8B-1.25Bit-GGUF"
 ```
 
 ---
@@ -45,7 +47,7 @@ curl "http://127.0.0.1:9527/api/model/path?repo_id=tencent/Hy-MT2-1.8B-1.25Bit-G
 {
     "code": 200,
     "data": {
-        "path": "D:\\BmScriptsBox\\BmModels\\tencent\\Hy-MT2-1.8B-1.25Bit-GGUF",
+        "path": "D:\\BmScriptsBox\\BmPackages\\BmModels\\tencent\\Hy-MT2-1.8B-1.25Bit-GGUF",
         "repo_id": "tencent/Hy-MT2-1.8B-1.25Bit-GGUF"
     },
     "message": "模型tencent/Hy-MT2-1.8B-1.25Bit-GGUF路径获取成功",

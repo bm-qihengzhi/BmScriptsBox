@@ -32,7 +32,8 @@ docVersion: 0.3.0
         "api_base": "http://127.0.0.1:9527",
         "task_id": "00000000-0000-0000-0000-000000000000",
         "script_id": "afd522ed-0e2c-45f1-96c9-7ac02bb61639",
-        "script_dir": "C:/BmScripts/afd522ed-..."
+        "script_dir": "C:/BmScripts/afd522ed-...",
+        "data_dir": "C:/BmData/script_data/afd522ed-..."
     },
     "data": {
         "target_paths": ["C:/Users/test/Desktop/test.txt"]
@@ -42,6 +43,8 @@ docVersion: 0.3.0
     }
 }
 ```
+
+其中 `api_base` 示例为默认端口 9527，实际值由盒子按用户设置注入；脚本里不要写死 9527，必须从参数文件中读取 `environment.api_base`。
 
 保存为 `test_params.json`，然后直接跑：
 
@@ -68,14 +71,18 @@ AutoHotkey64.exe main.ahk C:/path/to/test_params.json
 
 ### 脚本一闪而过，来不及看输出？
 
-两个办法：
-
-1. 把 `terminal` 设为 `"always"`，窗口会保留
-2. 在脚本末尾加暂停（仅 CLI 交互脚本推荐）：
+把 `terminal` 设为 `"always"`，控制台会保留；需要停留时在脚本末尾加暂停：
 
 ```python
-input("按回车键退出...")
+input("按回车键退出...")   # 仅 "always" 有效
 ```
+
+::: warning 不要滥用暂停
+- `"box"`：stdin 已关闭，`input()` 会立即失败；窗口自己会显示进度与结果，成功自动关闭、失败保留
+- `"never"` 或定时任务：任何等待都会让无人值守任务卡死
+:::
+
+想用盒子窗口代替控制台，见 [终端模式详解](./terminal-mode) 里的 `"box"`。
 
 ### 中文输出乱码？
 

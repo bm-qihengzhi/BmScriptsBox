@@ -24,7 +24,7 @@ docVersion: 0.3.0
 | `autohotkey` | `.ahk` | 无需 | 必填，填具体大版本号 | 自动下载 AHK 便携版 |
 | `powershell` | `.ps1` | 无需 | 必填，建议 `>=5.1` | 调用系统 PowerShell |
 | `bat` | `.bat` | 无需 | 必填，可填 `>=0.0.0` | 直接运行 |
-| `html` | `.html` | 无需 | 必填，可填 `>=0.0.0` | 浏览器中打开 |
+| `html` | `.html` | 无需 | 必填，可填 `>=0.0.0` | 盒子原生 WebView 窗口，见 [HTML 窗口服务](./html-window) |
 | `exe` | `.exe` | 无需 | 必填，可填 `>=0.0.0` | 直接执行 |
 
 ---
@@ -40,7 +40,7 @@ docVersion: 0.3.0
 | Windows 系统管理、注册表修改、COM 对象调用 | PowerShell |
 | 极简批处理（复制/移动文件、执行几条命令） | BAT |
 | 热键、窗口控制、键鼠自动化 | AutoHotkey |
-| 纯前端可视化界面（配置面板、图表、控制台），不涉及后端逻辑 | HTML + JavaScript（盒子内嵌 WebView） |
+| 纯前端可视化界面（配置面板、图表、控制台），不涉及后端逻辑 | HTML + JavaScript（盒子内嵌 WebView，见 [HTML 窗口服务](./html-window)） |
 | 已有编译好的 .exe 程序，或追求最快启动速度（无需解释器） | EXE |
 
 ---

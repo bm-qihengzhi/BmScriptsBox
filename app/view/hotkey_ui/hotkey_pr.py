@@ -76,9 +76,9 @@ class HotkeyPresenter(QObject):
             self.notification.emit(tr("Failed to toggle the shortcut: %1").replace("%1", str(e)), False)
 
     def save_hotkey(self, script_id: str, hotkey_key: str):
-        """保存快捷键（冲突自动覆盖）"""
+        """保存快捷键（与其它脚本冲突时禁止覆盖）"""
         try:
-            self.model.save_hotkey(script_id, hotkey_key, overwrite=True)
+            self.model.save_hotkey(script_id, hotkey_key, overwrite=False)
             self.notification.emit(tr("Shortcut saved"), True)
             self.load_scripts()
         except Exception as e:

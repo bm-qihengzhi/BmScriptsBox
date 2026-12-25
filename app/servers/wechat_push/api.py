@@ -172,13 +172,13 @@ def _post(path, body, token=None, base_url=None, timeout=API_TIMEOUT, long_poll=
           fallback_cursor=''):
     import requests
     safe_path = redact(path)
-    BM_LOG.info('[微信推送][HTTP] -> POST %s (登录态=%s, 超时=%s)'
+    BM_LOG.debug('[微信推送][HTTP] -> POST %s (登录态=%s, 超时=%s)'
                 % (safe_path, '有' if token else '无', timeout))
     try:
         resp = requests.post(_url(base_url, path), json=body, headers=_headers(token), timeout=timeout)
     except requests.Timeout:
         if long_poll:
-            BM_LOG.info('[微信推送][HTTP] <- POST %s 长轮询超时，按空轮处理' % safe_path)
+            BM_LOG.debug('[微信推送][HTTP] <- POST %s 长轮询超时，按空轮处理' % safe_path)
             return {'ret': 0, 'msgs': [], 'get_updates_buf': fallback_cursor, '_timeout': True}
         BM_LOG.warning('[微信推送][HTTP] !! POST %s 超时' % safe_path)
         raise ILinkError('wechat.net.timeout', detail='POST %s timeout' % path,
@@ -188,7 +188,7 @@ def _post(path, body, token=None, base_url=None, timeout=API_TIMEOUT, long_poll=
         raise ILinkError('wechat.net.error', detail='POST %s: %s' % (path, exc),
                         path=path, network_type='network')
     data = _parse_json(resp.text, path, resp.status_code)
-    BM_LOG.info('[微信推送][HTTP] <- POST %s HTTP %s %s' % (safe_path, resp.status_code, summary(data)))
+    BM_LOG.debug('[微信推送][HTTP] <- POST %s HTTP %s %s' % (safe_path, resp.status_code, summary(data)))
     BM_LOG.debug('[微信推送][HTTP]    POST %s 响应体=%s' % (safe_path, redact(data)))
     _raise_for_status(data, 'POST', path, resp.status_code)
     return data
@@ -198,12 +198,12 @@ def _get(path, token=None, base_url=None, timeout=QR_STATUS_TIMEOUT, long_poll=F
     # 2.4.6 二维码状态 GET 仅带公共应用头，不带 Bearer
     import requests
     safe_path = redact(path)
-    BM_LOG.info('[微信推送][HTTP] -> GET %s (超时=%s)' % (safe_path, timeout))
+    BM_LOG.debug('[微信推送][HTTP] -> GET %s (超时=%s)' % (safe_path, timeout))
     try:
         resp = requests.get(_url(base_url, path), headers=_common_headers(), timeout=timeout)
     except requests.Timeout:
         if long_poll:
-            BM_LOG.info('[微信推送][HTTP] <- GET %s 长轮询超时，按 wait 处理' % safe_path)
+            BM_LOG.debug('[微信推送][HTTP] <- GET %s 长轮询超时，按 wait 处理' % safe_path)
             return {'status': 'wait', '_timeout': True}
         BM_LOG.warning('[微信推送][HTTP] !! GET %s 超时' % safe_path)
         raise ILinkError('wechat.net.timeout', detail='GET %s timeout' % path,
@@ -213,7 +213,7 @@ def _get(path, token=None, base_url=None, timeout=QR_STATUS_TIMEOUT, long_poll=F
         raise ILinkError('wechat.net.error', detail='GET %s: %s' % (path, exc),
                         path=path, network_type='network')
     data = _parse_json(resp.text, path, resp.status_code)
-    BM_LOG.info('[微信推送][HTTP] <- GET %s HTTP %s %s' % (safe_path, resp.status_code, summary(data)))
+    BM_LOG.debug('[微信推送][HTTP] <- GET %s HTTP %s %s' % (safe_path, resp.status_code, summary(data)))
     BM_LOG.debug('[微信推送][HTTP]    GET %s 响应体=%s' % (safe_path, redact(data)))
     _raise_for_status(data, 'GET', path, resp.status_code)
     return data
@@ -293,11 +293,11 @@ def get_updates(cursor, token, base_url=None, timeout=LONG_POLL_TIMEOUT):
         ensure_business_success(result, 'getupdates')
         msgs = result.get('msgs') or []
         new_cursor = result.get('get_updates_buf')
-        BM_LOG.info('[微信推送] getupdates 收到 %d 条消息，游标%s'
+        BM_LOG.debug('[微信推送] getupdates 收到 %d 条消息，游标%s'
                     % (len(msgs), '有更新' if new_cursor and new_cursor != cursor else '未变'))
         for i, m in enumerate(msgs):
             if isinstance(m, dict):
-                BM_LOG.info('[微信推送]   消息[%d] message_type=%r from_user_id=%s 有context_token=%s'
+                BM_LOG.debug('[微信推送]   消息[%d] message_type=%r from_user_id=%s 有context_token=%s'
                             % (i, m.get('message_type'), m.get('from_user_id'),
                                bool(m.get('context_token'))))
     return result

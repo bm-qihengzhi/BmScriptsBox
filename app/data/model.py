@@ -8,6 +8,7 @@ import atexit
 import json
 import sqlite3
 import sys
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -84,11 +85,16 @@ class Script(BaseModel):
 class Config(BaseModel):
     mouse_middle = BooleanField(default=True)  # 是否启用鼠标中键
     shortcut_key_rouse = TextField(default=json.dumps([]))  # 改为列表存储  # 快捷键列表
+    shortcut_key_wake = TextField(default='')  # 呼出面板的组合快捷键（空 = 未启用）
     desktop_inform = BooleanField(default=True)  # 是否启用桌面通知
     follow_start = BooleanField(default=False)  # 是否跟随启动
     start_to_tray = BooleanField(default=False)  # 启动时隐藏到托盘
     wechat_push_to = CharField(default='')  # 仅推送服务：当前接收人 ID（真实来源是 weixin_state.json 的 recipient）
     default_panel = CharField(default='search')  # 首页默认面板：search / cards
+    http_port = IntegerField(default=9527)  # 本地 HTTP 服务端口（修改后需重启生效）
+    auto_backup_enabled = BooleanField(default=True)  # 是否启用每日自动备份
+    auto_backup_dir = TextField(default='')  # 自动备份输出目录（空 = BmData/backups）
+    script_auto_update = BooleanField(default=True)  # 是否开启脚本自动更新（市场脚本静默更新）
 
     class Meta:
         table_name = "app_config"
@@ -96,6 +102,7 @@ class Config(BaseModel):
 class Task(BaseModel):
     """定时任务模型"""
     task_id = AutoField(primary_key=True)  # 任务ID
+    sync_id = CharField(null=True)  # 稳定同步ID（跨机/备份恢复识别，不随自增 task_id 变化）
     task_name = CharField()  # 任务名称
     task_type = CharField()  # 任务类型: fixed_interval, countdown, daily, weekly, monthly（random_interval 已废弃）
     script_id = CharField()
@@ -167,6 +174,35 @@ class ScriptParamMemory(BaseModel):
 
 _tables_initialized = False
 
+
+def _backup_db_before_migration(ver: int):
+    """数据库结构迁移前做一份 SQLite 在线备份，失败不影响启动"""
+    try:
+        if not ver or ver >= 9:
+            return
+        if not db_path.exists() or db_path.stat().st_size == 0:
+            return
+        backup_dir = db_path.parent / 'backups'
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        dest = backup_dir / f"pre_migration_v{ver}_{datetime.now():%Y%m%d-%H%M%S}.db"
+        src_conn = sqlite3.connect(str(db_path))
+        dst_conn = sqlite3.connect(str(dest))
+        try:
+            src_conn.backup(dst_conn)
+        finally:
+            src_conn.close()
+            dst_conn.close()
+        old_files = sorted(backup_dir.glob('pre_migration_*.db'),
+                           key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in old_files[10:]:
+            try:
+                old.unlink()
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
 def ensure_tables():
     global _tables_initialized
     if _tables_initialized:
@@ -205,6 +241,14 @@ def ensure_tables():
         db.execute_sql("ALTER TABLE app_config ADD COLUMN default_panel TEXT NOT NULL DEFAULT 'search'")
     except Exception:
         pass  # 已存在
+    try:
+        db.execute_sql("ALTER TABLE app_config ADD COLUMN shortcut_key_wake TEXT DEFAULT ''")
+    except Exception:
+        pass  # 列已存在
+    try:
+        db.execute_sql("ALTER TABLE app_config ADD COLUMN http_port INTEGER NOT NULL DEFAULT 9527")
+    except Exception:
+        pass  # 列已存在
 
     try:
         db.execute_sql("ALTER TABLE app_tasks ADD COLUMN task_params TEXT")
@@ -231,6 +275,7 @@ def ensure_tables():
     # 保证新库/旧库都能安全、且只执行一次。
     cur = db.execute_sql("PRAGMA user_version").fetchone()
     ver = cur[0] if cur else 0
+    _backup_db_before_migration(ver)
     cols = {r[1] for r in db.execute_sql("PRAGMA table_info(app_tasks)").fetchall()}
     legacy = [c for c in ('interval_minutes', 'min_interval_minutes',
                           'max_interval_minutes', 'delay_minutes') if c in cols]
@@ -287,10 +332,51 @@ def ensure_tables():
         db.execute_sql("ALTER TABLE app_tasks ADD COLUMN wechat_push INTEGER NOT NULL DEFAULT 0")
     except Exception:
         pass  # 列已存在
+    # 迁移 v7：app_tasks 新增稳定同步 ID（同步/备份恢复用，旧任务回填 UUID）
+    try:
+        db.execute_sql("ALTER TABLE app_tasks ADD COLUMN sync_id TEXT")
+    except Exception:
+        pass  # 列已存在
+    if ver < 7:
+        try:
+            rows = db.execute_sql(
+                "SELECT task_id FROM app_tasks WHERE sync_id IS NULL OR sync_id = ''"
+            ).fetchall()
+            for row in rows:
+                db.execute_sql("UPDATE app_tasks SET sync_id = ? WHERE task_id = ?",
+                               (uuid.uuid4().hex, row[0]))
+        except Exception:
+            pass
+        db.execute_sql("PRAGMA user_version = 7")
+    # 迁移 v8：自动备份配置（开关 + 输出目录）
+    try:
+        db.execute_sql(
+            "ALTER TABLE app_config ADD COLUMN auto_backup_enabled INTEGER NOT NULL DEFAULT 1")
+    except Exception:
+        pass  # 列已存在
+    try:
+        db.execute_sql("ALTER TABLE app_config ADD COLUMN auto_backup_dir TEXT DEFAULT ''")
+    except Exception:
+        pass  # 列已存在
+    if ver < 8:
+        db.execute_sql("PRAGMA user_version = 8")
+    # 迁移 v9：脚本自动更新开关
+    try:
+        db.execute_sql(
+            "ALTER TABLE app_config ADD COLUMN script_auto_update INTEGER NOT NULL DEFAULT 1")
+    except Exception:
+        pass  # 列已存在
+    if ver < 9:
+        db.execute_sql("PRAGMA user_version = 9")
     if not Config.select().exists():
         Config.create(
             mouse_middle=True,
             shortcut_key_rouse=json.dumps(['ctrl']),
+            shortcut_key_wake='',
+            http_port=9527,
+            auto_backup_enabled=True,
+            auto_backup_dir='',
+            script_auto_update=True,
             desktop_inform=True,
             follow_start=False,
             start_to_tray=False,

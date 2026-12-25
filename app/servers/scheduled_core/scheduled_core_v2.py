@@ -190,7 +190,9 @@ class DatabaseTaskScheduler:
         # 脚本正被其它入口占用而跳过：记一条 skipped，不计入执行次数、不重排
         if result.get('status') == 'skipped':
             try:
-                TaskDatabase.record_task_run(task_id, script_id, 'skipped')
+                TaskDatabase.record_task_run(
+                    task_id, script_id, 'skipped',
+                    msg=result.get('msg') or '脚本正在运行中，跳过本次定时执行')
             except Exception as e:
                 BM_LOG.error(f"[定时任务] 记录跳过失败 task={task_id}: {e}")
             return
@@ -249,7 +251,9 @@ class DatabaseTaskScheduler:
         with self._meta_lock:
             meta = self._task_meta.get(task_id, {})
         try:
-            TaskDatabase.record_task_run(task_id, meta.get('script_id'), 'skipped')
+            TaskDatabase.record_task_run(
+                task_id, meta.get('script_id'), 'skipped',
+                msg='错过触发时间（超出补跑窗口或上一轮未执行完）')
         except Exception as e:
             BM_LOG.error(f"[定时任务] 记录跳过失败 task={task_id}: {e}")
 
@@ -404,12 +408,18 @@ class DatabaseTaskScheduler:
 
     # ------------------------------------------------------------- 生命周期
 
-    def run(self):
-        """启动调度器并阻塞，直到收到停止信号"""
-        self.load_tasks_from_database()
+    def run(self, on_started=None):
+        """启动调度器并阻塞，直到收到停止信号。
+
+        先 start 再读库，覆盖「应用启动 → 调度器就绪」窗口期内 UI 对数据库的变更。
+        on_started 在就绪后回调（可选）。
+        """
         if not self._started:
             self._scheduler.start()
             self._started = True
+        self.load_tasks_from_database()
+        if on_started:
+            on_started()
         self._stop_event.wait()
         self.shutdown()
 

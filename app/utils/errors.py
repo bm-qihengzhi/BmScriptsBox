@@ -112,6 +112,8 @@ ERROR_TEMPLATES = {
     'hotkey.empty': 'Shortcut cannot be empty',
     'hotkey.cjk_not_allowed': 'Shortcut cannot contain Chinese characters',
     'hotkey.invalid': 'Unrecognized shortcut: %(key)s',
+    'hotkey.conflict_script': 'Shortcut conflicts with script "%(name)s"',
+    'hotkey.conflict_wake': 'Shortcut conflicts with the wake-up shortcut',
     'explorer.window.unknown': 'Cannot determine the current Explorer window path',
     'explorer.window.not_found': 'Explorer window not found for path: %(path)s',
     'explorer.selection.too_many': 'Too many items selected (limit %(limit)s)',

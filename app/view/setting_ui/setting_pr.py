@@ -15,8 +15,9 @@ from PySide6.QtCore import QThread, Signal, QTimer
 from xsideui import XLoadingMask, XNotif, XI18N, theme_manager, tr
 
 from app.data import ProjectGlobal
-from app.utils import BmNotify, async_logger_manager, BmTools, BM_LOG
-from app.servers.monitor import get_double_monitor
+from app.utils import BmNotify, async_logger_manager, BmTools, BM_LOG, BmError
+from app.servers.monitor import (get_double_monitor, get_wake_hotkey_monitor,
+                                 canonical_hotkey, is_valid_wake_hotkey)
 
 
 class SettingPresenter:
@@ -57,6 +58,11 @@ class SettingPresenter:
 
                 with open(str(config_path), 'w', encoding='utf-8') as json_file:
                     json.dump(json_data, json_file, indent=2, ensure_ascii=False)
+            try:
+                from app.utils import backup_manager
+                backup_manager.request_auto_backup('settings')
+            except Exception:
+                pass
 
         except Exception as e:
             BmNotify().show_error_notify('save language failed')
@@ -74,12 +80,77 @@ class SettingPresenter:
         hotkey = self.view.hotkey_combo.currentText()
         ConfigDatabase.update_item('shortcut_key_rouse', [hotkey.lower()])
         get_double_monitor().update_configs(new_keys=[hotkey])
+        try:
+            from app.utils import backup_manager
+            backup_manager.request_auto_backup('hotkey')
+        except Exception:
+            pass
+
+    def update_http_port(self, port: int):
+        """本地 HTTP 端口固定 9527（右键菜单 DLL 依赖），不允许修改"""
+        return False, XI18N.x_tr('Local HTTP port is fixed at 9527 for the context menu'), False
+
+    def restart_app(self):
+        """请求应用壳重启软件（等待当前进程退出后再拉起）"""
+        signal = getattr(self.view, 'restart_requested', None)
+        if signal is not None:
+            signal.emit()
+
+    def update_wake_hotkey(self, hotkey_key: str):
+        """设置面板呼出组合快捷键（空字符串 = 清除）；返回 (成功, 错误文案)"""
+        from app.data import ConfigDatabase, ScriptDatabase
+        key = canonical_hotkey(hotkey_key)
+        try:
+            if key:
+                if not is_valid_wake_hotkey(key):
+                    raise BmError('hotkey.invalid', key=str(hotkey_key or ''))
+                from app.utils.hotkey_conflict import check_hotkey_conflicts
+                result = check_hotkey_conflicts(
+                    key, check_wake=False, probe_external=False)
+                if result.get('errors'):
+                    return False, '\n'.join(result['errors'])
+                monitor = get_wake_hotkey_monitor()
+                if not monitor.validate_hotkey(key):
+                    raise BmError('hotkey.invalid', key=key)
+            old_key = str(ConfigDatabase.get_all().get('shortcut_key_wake') or '')
+            monitor = get_wake_hotkey_monitor()
+            if not monitor.update_configs(new_hotkey=key):
+                raise BmError('hotkey.invalid', key=key)
+            try:
+                ConfigDatabase.update_item('shortcut_key_wake', key)
+                ProjectGlobal.CONFIG = ConfigDatabase.get_all()
+            except Exception:
+                monitor.update_configs(new_hotkey=old_key)
+                raise
+            try:
+                from app.utils import backup_manager
+                backup_manager.request_auto_backup('hotkey')
+            except Exception:
+                pass
+            return True, ''
+        except BmError as exc:
+            return False, str(exc)
+        except Exception as exc:
+            BM_LOG.error(f"保存面板唤出快捷键失败: {exc}")
+            return False, str(exc)
 
     def update_setting(self, state, name):
         from app.data import ConfigDatabase
 
         ConfigDatabase.update_item(name, state)
         ProjectGlobal.CONFIG = ConfigDatabase.get_all()
+        if name == 'script_auto_update':
+            try:
+                shell = self.view.parent() if hasattr(self.view, 'parent') else None
+                if shell is not None and hasattr(shell, 'on_script_auto_update_changed'):
+                    shell.on_script_auto_update_changed(bool(state))
+            except Exception as exc:
+                BM_LOG.warning(f"通知脚本自动更新开关变化失败: {exc}")
+        try:
+            from app.utils import backup_manager
+            backup_manager.request_auto_backup('settings')
+        except Exception:
+            pass
 
     def check_log(self):
         """
