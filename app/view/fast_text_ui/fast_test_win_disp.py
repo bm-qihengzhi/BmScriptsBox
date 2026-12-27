@@ -5,9 +5,12 @@ SPDX-License-Identifier: MIT
 SPDX-License-Identifier: LicenseRef-Commons-Clause
 """
 
-from PySide6.QtCore import Qt, QTimer, QSize
+import threading
+
+from PySide6.QtCore import Qt, QTimer, QSize, Signal
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QApplication, QTableWidgetItem, QHBoxLayout
+from app.utils import BM_LOG
 
 from xsideui import XLabel, XTableWidget, XMenu, XSwitch, \
     XLineEdit, IconName, XIcon, XColor, XSize, XDivider, tr, XCard
@@ -20,9 +23,13 @@ from app.utils.pinyin_search import PinyinSearchIndex
 class FastTextWidget(QWidget):
     """超级复制窗口"""
 
+    _filter_ready = Signal(int, object)
+
     def __init__(self, parent=None):
         super().__init__(parent)
         self._search_index = PinyinSearchIndex()
+        self._filter_seq = 0
+        self._filter_ready.connect(self._on_filter_ready)
         self._setup_ui()
 
     def _setup_ui(self):
@@ -59,17 +66,32 @@ class FastTextWidget(QWidget):
         QTimer.singleShot(100, self.filter_scripts)
 
     def filter_scripts(self):
-        """搜索脚本：名称支持中文/全拼/首字母/拼音子串"""
+        """后台搜索脚本并回主线程刷新表格（只保留最新一次请求结果）"""
         search_text = self.search_bar.text().strip()
-        all_scripts = ProjectGlobal.safe_get('SCRIPTS') or []
-        if not search_text:
-            filtered_scripts = all_scripts
-        else:
-            filtered_scripts = [
-                script for script in all_scripts
-                if self._search_index.matches(script.name, search_text)
-            ]
+        self._filter_seq += 1
+        seq = self._filter_seq
 
+        def _worker():
+            try:
+                all_scripts = ProjectGlobal.safe_get('SCRIPTS') or []
+                if not search_text:
+                    filtered_scripts = all_scripts
+                else:
+                    filtered_scripts = [
+                        script for script in all_scripts
+                        if self._search_index.matches(script.name, search_text)
+                    ]
+            except Exception as exc:
+                BM_LOG.error(f"超级复制脚本过滤失败：{exc}")
+                return
+            self._filter_ready.emit(seq, filtered_scripts)
+
+        threading.Thread(target=_worker, daemon=True,
+                         name='fast-text-filter').start()
+
+    def _on_filter_ready(self, seq, filtered_scripts):
+        if seq != self._filter_seq:
+            return
         self.update_table(filtered_scripts)
 
     def update_table(self, data: list):

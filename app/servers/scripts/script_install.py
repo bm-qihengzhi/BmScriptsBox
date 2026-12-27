@@ -20,7 +20,10 @@ from xsideui import XI18N, tr
 
 from app.utils import BmError, BmTools, BM_LOG
 from app.utils.badge import LOCAL_BADGE
-from app.cloud.api import UserApi
+try:
+    from app.cloud.api import UserApi
+except ImportError:
+    UserApi = None  # 源码仓库无闭源模块，依赖解析不可用
 from app.servers.context import ContextManager
 from app.servers.packages import PackagesManager
 from app.servers.environment import TomlManager, GitManager, PyEnvManager, NodeEnvManager, AhkEnvManager
@@ -274,6 +277,8 @@ class InstallScript(QObject):
 
     def _resolve_dep_source(self, did: str) -> tuple:
         """通过社区批量接口解析依赖脚本的仓库地址；未发布则抛错"""
+        if UserApi is None:
+            raise BmError('install.dependency.missing', script_id=did)
         resp = UserApi().get_scripts_version(script_ids=[did])
         remote = ((resp or {}).get('data') or {}).get('data') or []
         info = {}

@@ -5,13 +5,19 @@ SPDX-License-Identifier: MIT
 SPDX-License-Identifier: LicenseRef-Commons-Clause
 """
 import time
+from datetime import datetime
 
 from PySide6.QtCore import Qt, Signal, QTimer, QEvent, QRect, QSize
 from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QFrame, \
-    QStackedLayout, QStackedWidget, QListWidgetItem, QAbstractItemView
+    QStackedLayout, QStackedWidget, QListWidgetItem, QAbstractItemView, \
+    QFileDialog
 
-from xsideui import XPushButton, XFlowLayout, XLineEdit, XCarousel, XLabel, XImage, IconName, XIcon, XColor, \
-    XScrollArea, XListWidget, tr, theme_manager
+from xsideui import XComboBox, XFlowLayout, XLineEdit, XCarousel, XLabel, XImage, IconName, XIcon, XColor, \
+    XScrollArea, XListWidget, XPushButton, XButtonVariant, XMenu, XDialog, XMessageBox, XSize, \
+    tr, XI18N, theme_manager
+
+from app.utils import BM_LOG, BmNotify, BmTools
+from app.utils.badge import is_local_badge
 
 from .script_actions import popup_script_menu
 from .script_list_item import ScriptListItemWidget
@@ -20,6 +26,7 @@ from .script_pr import ScriptPresenter
 
 
 _CARD_BATCH = 32
+_PRELOAD_BATCH = 1  # 预加载每帧只建少量卡片，避免 showEvent/空闲期长时间阻塞主线程
 
 
 class CardFlowLayout(XFlowLayout):
@@ -80,11 +87,22 @@ class ScriptsWidget(QWidget):
         self.presenter = presenter or ScriptPresenter()
         self.db = None
         self._all_scripts = []
+        self._visible_scripts = []  # 当前分类筛选下可见的脚本（全选范围）
         self._last_sig = None
         self._cards = {}   # id -> ScriptCard（复用实例，避免整表重建）
         self._order = []   # 上次渲染的卡片顺序
 
         self._searching = False
+        self._current_category = None  # None=全部，''=未分类，其他=分类名
+        self._batch_mode = False
+        self._selected_ids = set()
+        self._batch_uninstalling = False
+        self._batch_uninstall_queue = []
+        self._batch_uninstall_ok = 0
+        self._batch_uninstall_fail = 0
+        self._batch_uninstall_skipped = 0
+        self._batch_uninstall_worker = None
+        self._export_work = None
         self._results = []
         self._active_id = None
         self._ime_composing = False
@@ -134,12 +152,60 @@ class ScriptsWidget(QWidget):
         self.scripts_search_layout.setSpacing(5)
         self.search_bar = XLineEdit(placeholder=tr('Search scripts...'), prefix_icon=IconName.SEARCH)
 
-        self.scripts_search_layout.addWidget(self.search_bar)
-        self.btn_install = XPushButton(tr('Script Market'),
-                                       icon=IconName.APPLICATION)
-
-        self.scripts_search_layout.addWidget(self.btn_install)
+        self.scripts_search_layout.addWidget(self.search_bar, 1)
+        self.category_combo = XComboBox(size=XSize.DEFAULT)
+        self.category_combo.setFixedWidth(130)
+        self.scripts_search_layout.addWidget(self.category_combo, 0)
+        self.btn_batch_edit = XPushButton(
+            tr('Batch Edit'), size=XSize.SMALL,
+            variant=XButtonVariant.OUTLINED)
+        self.scripts_search_layout.addWidget(self.btn_batch_edit, 0)
         self.main_layout.addLayout(self.scripts_search_layout, 0)
+
+        self.batch_bar = QWidget()
+        batch_layout = QHBoxLayout(self.batch_bar)
+        batch_layout.setContentsMargins(0, 0, 0, 0)
+        batch_layout.setSpacing(5)
+        self.btn_select_all = XPushButton(
+            tr('Select All'), size=XSize.SMALL,
+            variant=XButtonVariant.OUTLINED)
+        self.btn_deselect_all = XPushButton(
+            tr('Deselect All'), size=XSize.SMALL,
+            variant=XButtonVariant.OUTLINED)
+        self.lbl_selected = XLabel('', style=XLabel.Style.SECONDARY)
+        self.lbl_selected.set_color(XColor.TERTIARY)
+        self.btn_batch_category = XPushButton(
+            tr('Move to Category'), size=XSize.SMALL,
+            variant=XButtonVariant.OUTLINED)
+        self.btn_batch_uncategorize = XPushButton(
+            tr('Uncategorize'), size=XSize.SMALL,
+            variant=XButtonVariant.OUTLINED)
+        self.btn_batch_pin = XPushButton(
+            tr('Pin'), size=XSize.SMALL,
+            variant=XButtonVariant.OUTLINED)
+        self.btn_batch_unpin = XPushButton(
+            tr('Unpin'), size=XSize.SMALL,
+            variant=XButtonVariant.OUTLINED)
+        self.btn_batch_export = XPushButton(
+            tr('Export Selected'), size=XSize.SMALL,
+            variant=XButtonVariant.OUTLINED)
+        self.btn_batch_uninstall = XPushButton(
+            tr('Batch Uninstall'), size=XSize.SMALL,
+            variant=XButtonVariant.OUTLINED, color=XColor.DANGER)
+        self.btn_batch_done = XPushButton(
+            tr('Done'), size=XSize.SMALL,
+            variant=XButtonVariant.OUTLINED)
+        batch_layout.addWidget(self.btn_select_all)
+        batch_layout.addWidget(self.btn_deselect_all)
+        batch_layout.addWidget(self.lbl_selected)
+        batch_layout.addStretch()
+        for btn in (self.btn_batch_category, self.btn_batch_uncategorize,
+                    self.btn_batch_pin, self.btn_batch_unpin,
+                    self.btn_batch_export, self.btn_batch_uninstall,
+                    self.btn_batch_done):
+            batch_layout.addWidget(btn)
+        self.batch_bar.setVisible(False)
+        self.main_layout.addWidget(self.batch_bar, 0)
 
         self.search_hint = XLabel(
             tr('↑↓ Select · Enter Run · Esc Clear'),
@@ -180,10 +246,72 @@ class ScriptsWidget(QWidget):
         self.main_layout.addWidget(self.content_stack, 1)
 
         self.search_bar.installEventFilter(self)
+        self._refresh_category_combo()
+
+    def _refresh_category_combo(self):
+        """按现有脚本的分类重建下拉框，并保留当前选中项"""
+        from app.data import ScriptDatabase
+        categories = ScriptDatabase.get_categories()
+        self.category_combo.blockSignals(True)
+        self.category_combo.clear()
+        self.category_combo.addItem(XI18N.x_tr('All Categories'), None)
+        self.category_combo.addItem(
+            XIcon(IconName.SETTING, color=XColor.SECONDARY).icon(),
+            XI18N.x_tr('Manage Categories'), '__manage__')
+        for name in categories:
+            self.category_combo.addItem(name, name)
+        idx = next(
+            (i for i in range(self.category_combo.count())
+             if self.category_combo.itemData(i) == self._current_category),
+            0)
+        self.category_combo.setCurrentIndex(idx)
+        self.category_combo.blockSignals(False)
+
+    def _on_category_selected(self, value):
+        self._current_category = value
+        self._refresh_category_combo()
+        self._do_filter(reset_active=False)
+
+    def _on_category_combo_activated(self):
+        value = self.category_combo.currentData()
+        if value == '__manage__':
+            self._open_category_manager()
+            return
+        self._on_category_selected(value)
+
+    def _open_category_manager(self):
+        from app.data import ScriptDatabase
+        from .script_win_card import CategoryManagerDialog
+        dialog = CategoryManagerDialog(
+            {name: 0 for name in ScriptDatabase.get_categories()},
+            self.window())
+        dialog.changed.connect(self.presenter.refresh_scripts)
+        dialog.exec()
+        self._refresh_category_combo()
 
     def _init_signals(self):
         self.search_bar.textChanged.connect(self._on_search_text_changed)
-        self.btn_install.clicked.connect(lambda :self.ScriptHub.emit())
+        self.category_combo.activated.connect(self._on_category_combo_activated)
+        self.btn_batch_edit.clicked.connect(
+            lambda _checked=False: self._toggle_batch_mode())
+        self.btn_select_all.clicked.connect(
+            lambda _checked=False: self._select_all_scripts())
+        self.btn_deselect_all.clicked.connect(
+            lambda _checked=False: self._deselect_all_scripts())
+        self.btn_batch_category.clicked.connect(
+            lambda _checked=False: self._on_batch_category())
+        self.btn_batch_uncategorize.clicked.connect(
+            lambda _checked=False: self._batch_set_category(''))
+        self.btn_batch_pin.clicked.connect(
+            lambda _checked=False: self._batch_set_pin(True))
+        self.btn_batch_unpin.clicked.connect(
+            lambda _checked=False: self._batch_set_pin(False))
+        self.btn_batch_export.clicked.connect(
+            lambda _checked=False: self._on_batch_export())
+        self.btn_batch_uninstall.clicked.connect(
+            lambda _checked=False: self._on_batch_uninstall())
+        self.btn_batch_done.clicked.connect(
+            lambda _checked=False: self._toggle_batch_mode(False))
         self.banner.image_clicked.connect(self.presenter.on_banner_clicked)
         self.results_list.itemClicked.connect(self._on_result_clicked)
         self.results_list.currentItemChanged.connect(
@@ -200,10 +328,10 @@ class ScriptsWidget(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.finish_preload()
+        # 不在 showEvent 同步批量创建卡片，交给预加载定时器逐帧创建，避免首次切换卡顿
+        if getattr(self, '_preload_queue', None):
+            self._preload_timer.start(0)
         self.schedule_card_reflow()
-        if not self.search_bar.hasFocus():
-            QTimer.singleShot(0, self.search_bar.setFocus)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -294,16 +422,16 @@ class ScriptsWidget(QWidget):
         if not self._preload_queue:
             self._finish_preload()
             return
-        for script in self._preload_queue[:_CARD_BATCH]:
+        for script in self._preload_queue[:_PRELOAD_BATCH]:
             self._ensure_card(script)
-        del self._preload_queue[:_CARD_BATCH]
+        del self._preload_queue[:_PRELOAD_BATCH]
         if self.isVisible() and self._preload_order:
             self._order = list(self._preload_order)
             self._reorder(self._order)
             self.stack_layout.setCurrentWidget(self.list_container)
             self.schedule_card_reflow()
         if self._preload_queue:
-            self._preload_timer.start(0)
+            self._preload_timer.start(16)
         else:
             self._finish_preload()
 
@@ -352,10 +480,15 @@ class ScriptsWidget(QWidget):
             card.updated.connect(self._on_card_updated)
             card.uninstalled.connect(self._on_card_uninstall)
             card.started.connect(self._on_card_started)
-            card.clicked.connect(card._start_script)
+            card.clicked.connect(
+                lambda _checked=False, c=card: self._on_card_clicked(
+                    c.script_info.id))
+            card.selection_changed.connect(self._on_card_selection_changed)
             self._cards[script.id] = card
         else:
             card.update_data(script)
+        card.set_selection_mode(self._batch_mode)
+        card.set_selected(script.id in self._selected_ids)
         return card
 
     def _ensure_search_active(self):
@@ -402,6 +535,9 @@ class ScriptsWidget(QWidget):
                         self._launch_active()
                         return True
                 elif key == Qt.Key_Escape:
+                    if self._batch_mode and not self._batch_uninstalling:
+                        self._toggle_batch_mode(False)
+                        return True
                     if self.search_bar.text():
                         self.search_bar.clear()
                         return True
@@ -435,6 +571,7 @@ class ScriptsWidget(QWidget):
         filter_text = self.search_bar.text().strip()
         filtered = self.presenter.filter_scripts(filter_text, self._all_scripts)
         if filter_text:
+            self._visible_scripts = []
             self._searching = True
             self.search_hint.setVisible(True)
             self.content_stack.setCurrentWidget(self.results_list)
@@ -447,6 +584,12 @@ class ScriptsWidget(QWidget):
         self.content_stack.setCurrentWidget(self.scroll_area)
         self._clear_results()
         self._active_id = None
+        if self._current_category is not None:
+            filtered = [
+                s for s in filtered
+                if (getattr(s, 'category', '') or '').strip() == self._current_category
+            ]
+        self._visible_scripts = filtered
         self._render_scripts(filtered)
 
     def _create_empty_widget(self):
@@ -476,6 +619,9 @@ class ScriptsWidget(QWidget):
 
     def _on_scripts_loaded(self, scripts_data):
         self._all_scripts = scripts_data
+        self._selected_ids.intersection_update({s.id for s in scripts_data})
+        self._refresh_category_combo()
+        self._refresh_batch_bar()
         # 刷新后重新套用当前搜索词，并尽量保留当前选中项
         self._do_filter(reset_active=False)
 
@@ -671,5 +817,224 @@ class ScriptsWidget(QWidget):
 
     def _on_card_updated(self, msg: dict):
         self.presenter.refresh_scripts()
+
+    # ---------- 批量编辑 ----------
+
+    def _toggle_batch_mode(self, enabled=None):
+        if self._batch_uninstalling and (enabled is None or not enabled):
+            return
+        self._batch_mode = (not self._batch_mode) if enabled is None else bool(enabled)
+        if not self._batch_mode:
+            self._selected_ids.clear()
+        self.batch_bar.setVisible(self._batch_mode)
+        for sid, card in self._cards.items():
+            card.set_selection_mode(self._batch_mode)
+            card.set_selected(sid in self._selected_ids)
+        self._refresh_batch_bar()
+
+    def _refresh_batch_bar(self):
+        if not hasattr(self, 'lbl_selected'):
+            return
+        count = len(self._selected_ids)
+        busy = self._batch_uninstalling
+        enabled = count > 0 and not busy
+        self.lbl_selected.setText(
+            XI18N.x_tr('%1 selected').replace('%1', str(count)))
+        for btn in (self.btn_batch_category, self.btn_batch_uncategorize,
+                    self.btn_batch_pin, self.btn_batch_unpin,
+                    self.btn_batch_uninstall):
+            btn.setEnabled(enabled)
+        self.btn_batch_export.setEnabled(enabled and self._export_work is None)
+        self.btn_select_all.setEnabled(self._batch_mode and not busy)
+        self.btn_deselect_all.setEnabled(self._batch_mode and not busy)
+        self.btn_batch_done.setEnabled(not busy)
+
+    def _on_card_clicked(self, script_id):
+        if self._batch_mode:
+            card = self._cards.get(script_id)
+            if card is not None:
+                card.set_selected(script_id not in self._selected_ids)
+        else:
+            self._on_card_started(script_id)
+
+    def _on_card_selection_changed(self, script_id, selected):
+        if selected:
+            self._selected_ids.add(script_id)
+        else:
+            self._selected_ids.discard(script_id)
+        self._refresh_batch_bar()
+
+    def _select_all_scripts(self):
+        for script in self._visible_scripts:
+            self._selected_ids.add(script.id)
+            card = self._cards.get(script.id)
+            if card is not None:
+                card.set_selected(True)
+        self._refresh_batch_bar()
+
+    def _deselect_all_scripts(self):
+        for sid in list(self._selected_ids):
+            card = self._cards.get(sid)
+            if card is not None:
+                card.set_selected(False)
+        self._selected_ids.clear()
+        self._refresh_batch_bar()
+
+    def _on_batch_category(self):
+        from app.data import ScriptDatabase
+
+        menu = XMenu(self)
+        for name in ScriptDatabase.get_categories():
+            menu.add_action(
+                text=name,
+                triggered=lambda _checked=False, n=name: self._batch_set_category(n))
+        menu.add_action(icon=XIcon(IconName.FOLDER_ADD).icon(),
+                        text=XI18N.x_tr('New Category'),
+                        triggered=self._batch_new_category)
+        menu.exec(self.btn_batch_category.mapToGlobal(
+            self.btn_batch_category.rect().bottomLeft()))
+
+    def _batch_new_category(self):
+        from .script_win_card import NewCategoryDialog
+        dialog = NewCategoryDialog(parent=self.window())
+        if dialog.exec() == XDialog.Accepted:
+            name = dialog.get_name()
+            if name:
+                from app.data import ScriptDatabase
+                ScriptDatabase.add_category(name)
+                self._batch_set_category(name)
+
+    def _batch_set_category(self, category):
+        if category:
+            text = XI18N.x_tr('Moved %1 scripts to "%2"').replace('%2', category)
+        else:
+            text = XI18N.x_tr('Removed %1 scripts from their categories')
+        self._batch_apply_field('category', category, text)
+
+    def _batch_set_pin(self, pin):
+        text = XI18N.x_tr(
+            'Pinned %1 scripts' if pin else 'Unpinned %1 scripts')
+        self._batch_apply_field('pin', bool(pin), text)
+
+    def _batch_apply_field(self, field, value, message_template):
+        from app.data import ScriptDatabase
+
+        ids = list(self._selected_ids)
+        if not ids:
+            return
+        try:
+            for sid in ids:
+                ScriptDatabase().update_status(sid, field, value)
+            self.presenter.refresh_scripts()
+            BmNotify().show_success_notify(
+                message_template.replace('%1', str(len(ids))),
+                in_window=True, duration=2500)
+        except Exception as exc:
+            BM_LOG.error(f"批量编辑 {field} 失败: {exc}")
+            BmNotify().show_error_notify(tr('Batch edit failed'), in_window=True)
+
+    def _on_batch_export(self):
+        selected = [s for s in self._all_scripts
+                    if s.id in self._selected_ids]
+        if not selected or self._export_work is not None:
+            return
+        default_name = 'BmScripts-' + datetime.now().strftime(
+            '%Y%m%d_%H%M%S') + '.zip'
+        out_path, _ = QFileDialog.getSaveFileName(
+            self, XI18N.x_tr('Export Selected'), default_name, 'Zip (*.zip)')
+        if not out_path:
+            return
+        if not out_path.lower().endswith('.zip'):
+            out_path += '.zip'
+        entries = [(s, BmTools.get_script_dir_path(s.id)) for s in selected]
+        from app.works.script_work import ExportScriptsWork
+        self._export_work = ExportScriptsWork(entries, out_path)
+        self._export_work.finished_signal.connect(
+            self._on_batch_export_finished)
+        self._export_work.finished.connect(
+            lambda w=self._export_work: (w.deleteLater(),
+                                         setattr(self, '_export_work', None)))
+        self._export_work.start()
+        self._refresh_batch_bar()
+
+    def _on_batch_export_finished(self, data):
+        self._export_work = None
+        self._refresh_batch_bar()
+        if not data.get('state'):
+            BmNotify().show_error_notify(
+                XI18N.x_tr('Export failed: %1').replace(
+                    '%1', str(data.get('msg', ''))), in_window=True)
+            return
+        market = data.get('market', 0)
+        local = data.get('local', 0)
+        msg = XI18N.x_tr('Exported %1 scripts (market %2, local %3)')
+        msg = msg.replace('%1', str(market + local)).replace(
+            '%2', str(market)).replace('%3', str(local))
+        msg += '\n' + XI18N.x_tr('Personal settings and script data are not included')
+        BmNotify().show_success_notify(msg, in_window=True, duration=4000)
+
+    def _on_batch_uninstall(self):
+        from app.data import ProjectGlobal
+
+        scripts = [s for s in self._all_scripts if s.id in self._selected_ids]
+        if not scripts or self._batch_uninstalling:
+            return
+        preview = '\n'.join(f'· {s.name}' for s in scripts[:12])
+        if len(scripts) > 12:
+            preview += '\n' + XI18N.x_tr('%1 more...').replace(
+                '%1', str(len(scripts) - 12))
+        text = XI18N.x_tr('Uninstall %1 scripts?').replace(
+            '%1', str(len(scripts))) + '\n' + preview
+        if not XMessageBox.ask(self, XI18N.x_tr('Batch Uninstall'), text):
+            return
+        running = set(ProjectGlobal.RUNNING_SCRIPTS or {})
+        targets = [s for s in scripts if s.id not in running]
+        self._batch_uninstall_skipped = len(scripts) - len(targets)
+        if not targets:
+            BmNotify().show_info_notify(
+                XI18N.x_tr('No scripts to uninstall'), in_window=True)
+            return
+        self._batch_uninstalling = True
+        self._batch_uninstall_queue = list(targets)
+        self._batch_uninstall_ok = 0
+        self._batch_uninstall_fail = 0
+        self._refresh_batch_bar()
+        self._start_next_batch_uninstall()
+
+    def _start_next_batch_uninstall(self):
+        from app.works.script_work import UninstallScriptWork
+
+        if not self._batch_uninstall_queue:
+            self._batch_uninstalling = False
+            self._selected_ids.clear()
+            self.presenter.refresh_scripts()
+            self._refresh_batch_bar()
+            msg = XI18N.x_tr('Batch uninstall complete: %1 succeeded, %2 failed')
+            msg = msg.replace('%1', str(self._batch_uninstall_ok)).replace(
+                '%2', str(self._batch_uninstall_fail))
+            if self._batch_uninstall_skipped:
+                msg += '\n' + XI18N.x_tr('%1 running scripts were skipped').replace(
+                    '%1', str(self._batch_uninstall_skipped))
+            BmNotify().show_info_notify(msg, in_window=True, duration=4000)
+            return
+        script = self._batch_uninstall_queue.pop(0)
+        worker = UninstallScriptWork(script.id)
+        self._batch_uninstall_worker = worker
+        worker.finished_signal.connect(self._on_batch_uninstall_result)
+        worker.finished.connect(
+            lambda w=worker: self._on_batch_uninstall_finished(w))
+        worker.start()
+
+    def _on_batch_uninstall_result(self, data):
+        if (data or {}).get('state'):
+            self._batch_uninstall_ok += 1
+        else:
+            self._batch_uninstall_fail += 1
+
+    def _on_batch_uninstall_finished(self, worker):
+        if self._batch_uninstall_worker is worker:
+            self._batch_uninstall_worker = None
+        worker.deleteLater()
+        self._start_next_batch_uninstall()
 
 

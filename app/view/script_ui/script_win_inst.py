@@ -38,6 +38,7 @@ class InstallScriptWindow(XDialog):
         self.git_install_work = None
         self.could_install_work = None
         self.install_work = None
+        self._import_work = None
         self.loading = None
         self.install_git = None
         self.btn_local = None
@@ -59,7 +60,8 @@ class InstallScriptWindow(XDialog):
 
     def closeEvent(self, event):
         """安装线程运行中禁止关闭，避免信号发往已销毁的窗口"""
-        for work in (self.install_work, self.git_install_work, self.could_install_work):
+        for work in (self.install_work, self.git_install_work,
+                     self.could_install_work, self._import_work):
             if work is None:
                 continue
             try:
@@ -168,8 +170,33 @@ class InstallScriptWindow(XDialog):
         self.install_git.clicked.connect(self.install_git_script)
         lay_git.addWidget(self.install_git, 1, 2)
 
+        # 导入脚本包（批量导出的统一脚本包）
+        self.package_pane = QWidget()
+        lay_pkg = QGridLayout(self.package_pane)
+        lay_pkg.setContentsMargins(0, 11, 0, 11)
+        lay_pkg.setSpacing(11)
+        hint = XLabel(
+            tr('Only script packages exported via "Export Selected" are supported here.'),
+            style=XLabel.Style.SECONDARY, parent=self.package_pane)
+        hint.set_color(XColor.TERTIARY)
+        hint.setWordWrap(True)
+        lay_pkg.addWidget(hint, 0, 0, 1, 2)
+        self.package_path_input = XLineEdit(
+            placeholder=tr('Select a script package (.zip)'))
+        self.package_path_input.setAcceptDrops(False)
+        self.btn_browse_package = XPushButton(
+            icon=IconName.FOLDER, variant=XButtonVariant.FILLED,
+            color=XColor.TERTIARY)
+        self.btn_import_package = XPushButton(tr('Import'))
+        self.btn_browse_package.clicked.connect(self._browse_package_file)
+        self.btn_import_package.clicked.connect(self.import_package_script)
+        lay_pkg.addWidget(self.package_path_input, 1, 0)
+        lay_pkg.addWidget(self.btn_browse_package, 1, 1)
+        lay_pkg.addWidget(self.btn_import_package, 2, 0, 1, 2)
+
         self.tab.addTab(self.local_pane, XI18N.x_tr('Local Install'))
         self.tab.addTab(self.git_pane, XI18N.x_tr('From Repository'))
+        self.tab.addTab(self.package_pane, XI18N.x_tr('Import Script Package'))
         return self.tab
 
     def _browse_file(self):
@@ -252,6 +279,72 @@ class InstallScriptWindow(XDialog):
 
         self.terminal.append(XI18N.x_tr("Installing script..."))
         self.terminal.append(XI18N.x_tr("Please keep this window open..."))
+
+    def _browse_package_file(self):
+        """浏览选择批量导出的脚本包"""
+        dialog = QFileDialog(self)
+        dialog.setFileMode(QFileDialog.ExistingFile)
+        dialog.setNameFilter("Zip Files (*.zip)")
+        dialog.setWindowModality(Qt.WindowModal)
+        if dialog.exec():
+            self.package_path_input.setText(dialog.selectedFiles()[0])
+
+    def import_package_script(self):
+        """从统一脚本包导入脚本"""
+        path = self.package_path_input.text().strip()
+        if not path:
+            self.terminal.append(XI18N.x_tr('Error: select a local script file'))
+            return
+        if not Path(path).is_file():
+            self.terminal.append(XI18N.x_tr('Error: script file does not exist'))
+            return
+        if not path.lower().endswith('.zip'):
+            self.terminal.append(XI18N.x_tr('Error: only .zip archives are supported'))
+            return
+        self.start_import_package(path)
+
+    def start_import_package(self, package_path: str):
+        """启动脚本包导入并在下方终端显示进度与日志"""
+        from app.works.script_work import ImportScriptPackageWork
+
+        self.terminal.clear()
+        self.append_styled_log(
+            XI18N.x_tr('Importing script package...'), 'STAGE')
+        self._import_work = ImportScriptPackageWork(package_path)
+        self._import_work.progress_signal.connect(self._import_progress)
+        self._import_work.install_log_signal.connect(self._install_progress)
+        self._import_work.finished_signal.connect(self._import_finished)
+        self._import_work.consent_signal.connect(self._handle_consent)
+        self._import_work.finished.connect(self._import_work.deleteLater)
+        self._import_work.start()
+
+    def _import_progress(self, data: dict):
+        msg = XI18N.x_tr('Importing %1/%2: %3')
+        msg = msg.replace('%1', str(data.get('current', 0))).replace(
+            '%2', str(data.get('total', 0))).replace(
+            '%3', XI18N.x_tr(data.get('name', '')))
+        self.append_styled_log(msg, 'STAGE')
+
+    def _import_finished(self, data: dict):
+        self._import_work = None
+        for item in data.get('failed') or []:
+            self.append_styled_log(
+                XI18N.x_tr('Import failed: %1 - %2').replace(
+                    '%1', item.get('name', '')).replace(
+                    '%2', item.get('msg', '')), 'ERROR')
+        for item in data.get('pending') or []:
+            self.append_styled_log(
+                XI18N.x_tr('Pending: %1 - %2').replace(
+                    '%1', str(item.get('script_id', ''))).replace(
+                    '%2', item.get('reason', '')), 'ERROR')
+        if data.get('state'):
+            msg = XI18N.x_tr('Imported %1 scripts').replace(
+                '%1', str(len(data.get('installed') or [])))
+            self.append_styled_log(msg, 'SUCCESS')
+            self.success_signal.emit({'state': True, 'message': 'OK'})
+            QTimer.singleShot(3000, self.close)
+        else:
+            self.success_signal.emit({'state': False, 'message': 'Failed'})
 
     def _install_progress(self, progress: dict):
         """

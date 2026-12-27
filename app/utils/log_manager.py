@@ -6,15 +6,25 @@ SPDX-License-Identifier: LicenseRef-Commons-Clause
 """
 import logging
 import logging.handlers
+import os
 import queue
 import sys
 import webbrowser
+from datetime import datetime
 from pathlib import Path
+
+# 「运行日志」据此定位本次启动的起点
+SESSION_MARK = 'BM_SESSION_START'
+_atexit_registered = False
 
 
 class AsyncLoggerManager:
-    def __init__(self, log_level=logging.INFO):
-        if getattr(sys, 'frozen', False):
+    def __init__(self, log_level=logging.WARNING):
+        override = os.environ.get('BM_LOG_DIR')
+        if override:
+            # 测试隔离：将日志重定向到临时目录，避免污染真机 BmLogs
+            _root = Path(override)
+        elif getattr(sys, 'frozen', False):
             _root = Path(sys.executable).parent
         else:
             _root = Path(__file__).parents[2]
@@ -28,6 +38,7 @@ class AsyncLoggerManager:
         # 确保日志文件存在
         self.log_file_path.touch(exist_ok=True)
         self._setup_async_logger()
+        self.mark_session_start()
 
     def _setup_async_logger(self):
         """配置异步日志系统"""
@@ -68,9 +79,12 @@ class AsyncLoggerManager:
         # 启动监听器
         self.queue_listener.start()
 
-        # 确保程序退出时正确关闭
-        import atexit
-        atexit.register(self.shutdown)
+        # 确保程序退出时正确关闭（清空日志重建时只注册一次）
+        global _atexit_registered
+        if not _atexit_registered:
+            import atexit
+            atexit.register(self.shutdown)
+            _atexit_registered = True
 
     def get_logger(self):
         """获取logger实例"""
@@ -80,6 +94,64 @@ class AsyncLoggerManager:
         """关闭异步日志系统"""
         if self.queue_listener:
             self.queue_listener.stop()
+
+    def mark_session_start(self):
+        """写入本次启动的会话标记；级别不低于当前阈值，确保任何模式下都落盘"""
+        level = max(self.log_level, logging.INFO)
+        self.logger.log(level, f"{SESSION_MARK}: {datetime.now():%Y-%m-%d %H:%M:%S}")
+
+    def set_debug_mode(self, enabled: bool):
+        """切换日志级别：开启记录 INFO 及以上，关闭只记录 WARNING 及以上"""
+        self.log_level = logging.INFO if enabled else logging.WARNING
+        self.logger.setLevel(self.log_level)
+
+    def open_session_log(self):
+        """截取本次启动以来的日志，写入唯一临时文件并用默认编辑器打开"""
+        log_dir = self.log_file_path.parent
+        rotated = sorted(
+            (p for p in log_dir.glob(f'{self.log_file_path.name}.*')
+             if p.suffix[1:].isdigit()),
+            key=lambda p: int(p.suffix[1:]), reverse=True)
+        ordered = list(reversed(rotated)) + [self.log_file_path]
+        chunks = []
+        for path in ordered:
+            try:
+                lines = path.read_text(
+                    encoding='utf-8', errors='replace').splitlines(keepends=True)
+            except OSError:
+                continue
+            indices = [i for i, line in enumerate(lines)
+                       if SESSION_MARK in line]
+            if indices:
+                # 以最后一个会话标记为准，跨轮转文件时覆盖旧内容
+                chunks = lines[indices[-1]:]
+            elif chunks:
+                chunks.extend(lines)
+
+        out_dir = self.log_file_path.parent.parent / 'BmCache'
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime('%Y%m%d_%H%M%S_%f')
+        out_path = out_dir / f'run_session_{stamp}.log'
+        out_path.write_text(''.join(chunks), encoding='utf-8')
+        self._cleanup_session_logs(out_dir)
+        try:
+            os.startfile(str(out_path))  # Windows 默认编辑器
+        except Exception:
+            webbrowser.open(out_path.as_uri())
+
+    @staticmethod
+    def _cleanup_session_logs(out_dir: Path, keep: int = 3):
+        """只保留最近 keep 份本次日志临时文件，避免 BmCache 无限堆积"""
+        try:
+            files = sorted(out_dir.glob('run_session_*.log'),
+                           key=lambda p: p.name, reverse=True)
+            for old in files[keep:]:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+        except OSError:
+            pass
 
     def open_log_file(self):
         """
@@ -106,8 +178,9 @@ class AsyncLoggerManager:
             with open(self.log_file_path, 'w', encoding='utf-8') as f:
                 f.write('')
 
-            # 重新启动日志系统
+            # 重新启动日志系统并补写会话标记
             self._setup_async_logger()
+            self.mark_session_start()
 
 
 # 创建全局异步日志管理器实例

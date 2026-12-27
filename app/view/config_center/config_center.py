@@ -9,11 +9,12 @@ SPDX-License-Identifier: LicenseRef-Commons-Clause
 import json
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QFrame, QHBoxLayout, QLabel, QStackedWidget,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout, QLabel,
+                               QStackedWidget, QVBoxLayout, QWidget)
 
 from xsideui import XI18N, XDivider, XNavTree
 
+import perf_trace
 from app.utils import BM_LOG, BmTools
 
 from .nav_spec import (ACTION_NAV_IDS, DEFAULT_NAV_ID, NavId, build_tree)
@@ -26,9 +27,11 @@ class ConfigCenter(QWidget):
 
     TREE_WIDTH = 200
 
-    def __init__(self, page_factories=None, action_handler=None, parent=None):
+    def __init__(self, page_factories=None, action_handler=None, parent=None,
+                 has_market=True):
         super().__init__(parent)
         self._factories = dict(page_factories or {})
+        self._has_market = has_market
         self._action_handler = action_handler
         self._pages = {}
         self._visible_ids = None
@@ -68,7 +71,7 @@ class ConfigCenter(QWidget):
 
     def _build_tree(self):
         self._visible_ids = self._available_ids()
-        nodes = build_tree(self._visible_ids)
+        nodes = build_tree(self._visible_ids, has_market=self._has_market)
         state = self.tree.save_state()
         self._suppress_changed = True
         try:
@@ -92,16 +95,21 @@ class ConfigCenter(QWidget):
             ids.update(ACTION_NAV_IDS)
         else:
             ids.difference_update(ACTION_NAV_IDS)
+        if not self._has_market:
+            ids.add(NavId.SCRIPTS_MARKET)
+            ids.discard(NavId.SYS_CHECK_UPDATE)
         return ids
 
     # ---------- navigation ----------
 
     def show_page(self, nav_id=None):
+        import time
+        started = time.perf_counter()
         self._last_nav = self._last_nav or DEFAULT_NAV_ID
         target = nav_id or self._last_nav
         if target == NavId.CONFIG:
             target = self._last_nav
-        if target in ACTION_NAV_IDS:
+        if target in ACTION_NAV_IDS or self._is_install_action(target):
             self._run_action(target)
             return
         if target not in self._factories:
@@ -121,15 +129,22 @@ class ConfigCenter(QWidget):
         finally:
             self._suppress_changed = False
         self._save_last_nav(target)
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        perf_trace.mark('page-switch:' + str(target), f'{elapsed_ms:.0f}ms')
+        if elapsed_ms >= 80:
+            BM_LOG.warning(f"配置页切换较慢 {target}: {elapsed_ms:.0f} ms")
 
     def _on_tree_changed(self, nav_id):
         if self._suppress_changed:
             return
-        if nav_id in ACTION_NAV_IDS:
+        if nav_id in ACTION_NAV_IDS or self._is_install_action(nav_id):
             self._run_action(nav_id)
             self._restore_tree_selection()
             return
         self.show_page(nav_id)
+
+    def _is_install_action(self, nav_id):
+        return not self._has_market and nav_id == NavId.SCRIPTS_MARKET
 
     def _run_action(self, nav_id):
         if self._action_handler is None:
@@ -192,6 +207,36 @@ class ConfigCenter(QWidget):
     def page_for(self, nav_id):
         return self._ensure_page(nav_id)
 
+    def prewarm_page(self, nav_id):
+        """构造页面；配置窗口不可见时顺带离屏显示一次，让 showEvent / 布局 / polish 在空闲期完成。
+
+        - 窗口可见（用户正在操作）时只构造不切换，避免页面跳动、白块与交互冲突；
+        - 不使用 setUpdatesEnabled(False) 与嵌套事件循环，避免阻塞用户操作；
+        - 预热期间若用户已切换导航，则不再切回旧页面。
+        """
+        page = self._ensure_page(nav_id)
+        if page is None:
+            return None
+        if self.isVisible():
+            return page
+        stack = self.stack
+        current = stack.currentWidget()
+        if page is current:
+            return page
+        setter = getattr(page, 'set_prewarm_mode', None)
+        nav_before = self._current_nav
+        if setter is not None:
+            setter(True)
+        try:
+            stack.setCurrentWidget(page)
+            QApplication.processEvents()
+        finally:
+            if setter is not None:
+                setter(False)
+            if current is not None and self._current_nav == nav_before:
+                stack.setCurrentWidget(current)
+        return page
+
     def set_account_status(self, status):
         self._account_status = status
         self.tree.set_status(NavId.SYS_ACCOUNT, status)
@@ -216,8 +261,9 @@ class ConfigCenter(QWidget):
 
     def retranslate(self):
         state = self.tree.save_state()
-        self.tree.add_item_batch(build_tree(self._visible_ids),
-                                 preserve_state=True)
+        self.tree.add_item_batch(
+            build_tree(self._visible_ids, has_market=self._has_market),
+            preserve_state=True)
         if state.get("current"):
             self.tree.set_current_id(state["current"])
         if self._account_status:

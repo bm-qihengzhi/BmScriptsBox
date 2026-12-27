@@ -117,6 +117,9 @@ class MarketController(QObject):
         query = str(query or "").strip()
         if not query:
             return []
+        if not self._catalog.is_index_ready:
+            self._catalog.warm_index()
+            return []
         try:
             hits = self._catalog.index.search(
                 query, installed_ids=installed_ids, limit=limit)
@@ -130,6 +133,9 @@ class MarketController(QObject):
                page: int = 1, page_size: int = 50
                ) -> Tuple[List[dict], int]:
         if not self.available:
+            return [], 0
+        if not self._catalog.is_index_ready:
+            self._catalog.warm_index()
             return [], 0
         try:
             return self._catalog.index.browse(

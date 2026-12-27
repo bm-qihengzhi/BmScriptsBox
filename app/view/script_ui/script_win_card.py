@@ -8,14 +8,172 @@ import webbrowser
 
 from PySide6.QtCore import Qt, Signal, QTimer, QUrl, QSize
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import QVBoxLayout, QFrame, QLabel, QSizePolicy
+from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout, QWidget, QFrame, QLabel, \
+    QSizePolicy, QListWidgetItem
 
 from app.data import ProjectGlobal
 from app.utils import BM_LOG, BmNotify
 from app.utils.badge import is_local_badge, badge_label_style, badge_text
 from app.utils.tools import BmTools
-from xsideui import XCard, XLabel, XImage, XMenu, \
-    IconName, XIcon, XColor, tr, theme_manager
+from xsideui import XCard, XLabel, XImage, XMenu, XPushButton, XButtonVariant, \
+    XDialog, XLineEdit, XListWidget, XMessageBox, XI18N, XSize, IconName, XIcon, \
+    XColor, tr, theme_manager
+
+
+class NewCategoryDialog(XDialog):
+    """新建 / 重命名脚本分类对话框"""
+
+    def __init__(self, title=None, default='', parent=None):
+        super().__init__(parent)
+        self.set_title(XI18N.x_tr(title or 'New Category'))
+        self.setMinimumWidth(320)
+        body = QWidget()
+        self.addWidget(body)
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(20, 20, 20, 12)
+        lay.setSpacing(10)
+
+        self.name_edit = XLineEdit(placeholder=XI18N.x_tr('Category name:'))
+        self.name_edit.setText(default or '')
+        self.name_edit.returnPressed.connect(self._on_ok)
+        lay.addWidget(self.name_edit)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        cancel_btn = XPushButton(text=XI18N.x_tr('Cancel'),
+                                 variant=XButtonVariant.OUTLINED,
+                                 color=XColor.SECONDARY)
+        cancel_btn.clicked.connect(self.reject)
+        ok_btn = XPushButton(text=XI18N.x_tr('OK'))
+        ok_btn.clicked.connect(self._on_ok)
+        btn_row.addWidget(cancel_btn)
+        btn_row.addWidget(ok_btn)
+        lay.addLayout(btn_row)
+
+    def _on_ok(self):
+        if self.get_name():
+            self.accept()
+
+    def get_name(self) -> str:
+        return (self.name_edit.text() or '').strip()[:20]
+
+
+class CategoryManagerDialog(XDialog):
+    """管理自定义分类：重命名、删除（脚本移入未分类）"""
+
+    changed = Signal()
+
+    def __init__(self, categories: dict, parent=None):
+        super().__init__(parent)
+        self._categories = dict(categories or {})  # {分类名: 占位}
+        self.set_title(XI18N.x_tr('Manage Categories'))
+        self.setMinimumWidth(360)
+        body = QWidget()
+        self.addWidget(body)
+        lay = QVBoxLayout(body)
+        lay.setContentsMargins(20, 20, 20, 12)
+        lay.setSpacing(10)
+
+        self.list_widget = XListWidget(
+            show_border=True, empty_text=XI18N.x_tr('No categories'))
+        self.list_widget.currentItemChanged.connect(self._on_selection_changed)
+        lay.addWidget(self.list_widget)
+
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
+        self.new_btn = XPushButton(text=XI18N.x_tr('New Category'),
+                                   icon=IconName.FOLDER_ADD, size=XSize.SMALL)
+        self.new_btn.clicked.connect(self._on_new)
+        self.rename_btn = XPushButton(text=XI18N.x_tr('Rename'),
+                                      size=XSize.SMALL,
+                                      variant=XButtonVariant.OUTLINED)
+        self.rename_btn.clicked.connect(self._on_rename)
+        self.delete_btn = XPushButton(text=XI18N.x_tr('Delete'),
+                                      size=XSize.SMALL,
+                                      variant=XButtonVariant.OUTLINED,
+                                      color=XColor.DANGER)
+        self.delete_btn.clicked.connect(self._on_delete)
+        btn_row.addWidget(self.new_btn)
+        btn_row.addWidget(self.rename_btn)
+        btn_row.addWidget(self.delete_btn)
+        lay.addLayout(btn_row)
+        self._reload()
+
+    def _reload(self, select_name=None):
+        self.list_widget.clear()
+        for name in sorted(self._categories):
+            item = QListWidgetItem(name)
+            item.setData(Qt.UserRole, name)
+            self.list_widget.addItem(item)
+        if self._categories:
+            idx = next((i for i in range(self.list_widget.count())
+                        if self.list_widget.item(i).data(Qt.UserRole) == select_name), 0)
+            self.list_widget.setCurrentRow(idx)
+        self._on_selection_changed()
+
+    def _on_selection_changed(self, *args):
+        enabled = self.list_widget.currentItem() is not None
+        self.rename_btn.setEnabled(enabled)
+        self.delete_btn.setEnabled(enabled)
+
+    def _selected_category(self):
+        item = self.list_widget.currentItem()
+        return item.data(Qt.UserRole) if item else None
+
+    def _on_new(self):
+        dlg = NewCategoryDialog(XI18N.x_tr('New Category'), '', self)
+        if dlg.exec() != XDialog.Accepted:
+            return
+        name = dlg.get_name()
+        if not name:
+            return
+        if name in self._categories:
+            XMessageBox.information(
+                self, XI18N.x_tr('New Category'),
+                XI18N.x_tr('Category "%1" already exists').replace('%1', name))
+            return
+        from app.data import ScriptDatabase
+        if not ScriptDatabase.add_category(name):
+            return
+        self._categories[name] = 0
+        self._reload(name)
+        self.changed.emit()
+
+    def _on_rename(self):
+        old = self._selected_category()
+        if not old:
+            return
+        dlg = NewCategoryDialog(XI18N.x_tr('Rename Category'), old, self)
+        if dlg.exec() != XDialog.Accepted:
+            return
+        new = dlg.get_name()
+        if not new or new == old:
+            return
+        if new in self._categories:
+            XMessageBox.information(
+                self, XI18N.x_tr('Rename Category'),
+                XI18N.x_tr('Category "%1" already exists').replace('%1', new))
+            return
+        from app.data import ScriptDatabase
+        ScriptDatabase.update_category(old, new)
+        self._categories[new] = self._categories.pop(old)
+        self._reload(new)
+        self.changed.emit()
+
+    def _on_delete(self):
+        old = self._selected_category()
+        if not old:
+            return
+        text = XI18N.x_tr(
+            'Delete category "%1"? Scripts in it will be moved to Uncategorized.'
+        ).replace('%1', old)
+        if not XMessageBox.ask(self, XI18N.x_tr('Delete Category'), text):
+            return
+        from app.data import ScriptDatabase
+        ScriptDatabase.update_category(old, '')
+        self._categories.pop(old)
+        self._reload()
+        self.changed.emit()
 
 
 class CardTitleLabel(XLabel):
@@ -24,6 +182,45 @@ class CardTitleLabel(XLabel):
         if (self._elide_mode
                 and event.oldSize().width() != event.size().width()):
             QTimer.singleShot(0, self.update_elided_text)
+
+
+class _SelectionIndicator(QLabel):
+    """批量编辑勾选框：未选空框、选中主色底白色勾（鼠标穿透给卡片）"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFixedSize(18, 18)
+        self.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self._checked = False
+
+    def set_checked(self, checked: bool):
+        self._checked = bool(checked)
+        self.update()
+
+    def paintEvent(self, event):
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QColor, QPainter, QPainterPath, QPen
+
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing)
+        rect = QRectF(1.5, 1.5, 15, 15)
+        if self._checked:
+            painter.setBrush(QColor(theme_manager.color('primary')))
+            painter.setPen(Qt.NoPen)
+            painter.drawRoundedRect(rect, 4, 4)
+            pen = QPen(QColor('#ffffff'), 2.0, Qt.SolidLine,
+                       Qt.RoundCap, Qt.RoundJoin)
+            painter.setPen(pen)
+            path = QPainterPath()
+            path.moveTo(5.2, 9.2)
+            path.lineTo(7.8, 11.8)
+            path.lineTo(12.8, 6.2)
+            painter.drawPath(path)
+        else:
+            painter.setBrush(Qt.NoBrush)
+            painter.setPen(
+                QPen(QColor(theme_manager.color('border.default')), 1.4))
+            painter.drawRoundedRect(rect, 4, 4)
 
 
 class ScriptCard(XCard):
@@ -36,6 +233,7 @@ class ScriptCard(XCard):
     uninstalled = Signal(str)
     started = Signal(str)
     updated = Signal(dict)
+    selection_changed = Signal(str, bool)
 
     def __init__(self, script_info):
         super().__init__()
@@ -44,9 +242,42 @@ class ScriptCard(XCard):
         self._icon_source = None
         self._pin_label = None
         self._badge_label = None
+        self._check_label = None
+        self._selected = False
+        self._selection_mode = False
         self._setup_ui()
         self._setup_badges()
         theme_manager.theme_changed.connect(self._refresh_badges)
+
+    def _card_border_color(self, hovered=None):
+        if self._selected:
+            return theme_manager.color('primary')
+        return super()._card_border_color(hovered)
+
+    def set_selection_mode(self, enabled: bool):
+        """进入/退出批量编辑：显示或隐藏未勾选的空框提示"""
+        self._selection_mode = bool(enabled)
+        if self._selection_mode:
+            if self._check_label is None:
+                self._check_label = _SelectionIndicator(self)
+            self._check_label.set_checked(self._selected)
+            self._check_label.show()
+        elif self._check_label is not None:
+            self._check_label.hide()
+        self._position_badges()
+
+    def set_selected(self, selected: bool):
+        """切换批量编辑勾选态（不影响单击运行等原有行为）"""
+        selected = bool(selected)
+        if self._selected == selected:
+            return
+        self._selected = selected
+        if self._check_label is not None:
+            self._check_label.set_checked(selected)
+        self._position_badges()
+        if hasattr(self, '_border_overlay'):
+            self._border_overlay.update()
+        self.selection_changed.emit(self.script_info.id, selected)
 
     def update_data(self, script_info):
         """就地更新卡片数据（复用卡片实例，避免整表重建导致图标重载）"""
@@ -155,8 +386,13 @@ class ScriptCard(XCard):
         self._setup_badges()
 
     def _position_badges(self):
+        show_check = (self._selection_mode and self._check_label is not None
+                      and self._check_label.isVisible())
+        if show_check:
+            self._check_label.move(6, 6)
+            self._check_label.update()
         if self._pin_label:
-            self._pin_label.move(10, 10)
+            self._pin_label.move(28 if show_check else 10, 8)
         if self._badge_label:
             self._badge_label.move(self.width() - self._badge_label.width() - 6, 6)
 
@@ -178,6 +414,16 @@ class ScriptCard(XCard):
             menu.add_action(text=tr('Unpin'),triggered=self._pinned_top)
         else:
             menu.add_action(icon=XIcon(IconName.PIN_FILL).icon(), text=tr('Pin'), triggered=self._pinned_top)
+        cat_menu = menu.add_submenu(XI18N.x_tr('Category'))
+        cat_menu.add_action(text=XI18N.x_tr('Uncategorized'),
+                            triggered=lambda _checked=False: self._set_category(''))
+        for name in self._existing_categories():
+            cat_menu.add_action(
+                text=name,
+                triggered=lambda _checked=False, n=name: self._set_category(n))
+        cat_menu.add_action(icon=XIcon(IconName.FOLDER_ADD).icon(),
+                            text=XI18N.x_tr('New Category'),
+                            triggered=self._new_category)
         menu.add_action(text=tr('Details'), icon=XIcon(IconName.INFO).icon(), triggered=self._show_info)
         if not is_local_badge(self.script_info.badge):
             menu.add_action(text=tr('Star'), icon=XIcon(IconName.STAR).icon(), triggered=self._show_info)
@@ -213,6 +459,33 @@ class ScriptCard(XCard):
             self.updated.emit({'state': True})
         except Exception as e:
             BM_LOG.error(f"设置脚本置顶失败: {e}")
+
+    @staticmethod
+    def _existing_categories():
+        """读取所有自定义分类（含暂为空的分类）"""
+        try:
+            from app.data import ScriptDatabase
+            return ScriptDatabase.get_categories()
+        except Exception as exc:
+            BM_LOG.warning(f"读取脚本分类失败: {exc}")
+            return []
+
+    def _new_category(self):
+        dialog = NewCategoryDialog(parent=self.window())
+        if dialog.exec() == XDialog.Accepted:
+            name = dialog.get_name()
+            if name:
+                self._set_category(name)
+
+    def _set_category(self, category: str):
+        if not isinstance(category, str):
+            category = ''
+        try:
+            from app.data import ScriptDatabase
+            ScriptDatabase().update_status(self.script_info.id, 'category', category)
+            self.updated.emit({'state': True})
+        except Exception as exc:
+            BM_LOG.error(f"设置脚本分类失败: {exc}")
 
 
 

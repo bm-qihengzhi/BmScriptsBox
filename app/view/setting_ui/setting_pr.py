@@ -10,9 +10,9 @@ import webbrowser
 import winreg
 from pathlib import Path
 
-from PySide6.QtCore import QThread, Signal, QTimer
+from PySide6.QtCore import QSettings, QThread, Signal, QTimer
 
-from xsideui import XLoadingMask, XNotif, XI18N, theme_manager, tr
+from xsideui import XLoadingMask, XMessageBox, XNotif, XI18N, theme_manager, tr
 
 from app.data import ProjectGlobal
 from app.utils import BmNotify, async_logger_manager, BmTools, BM_LOG, BmError
@@ -68,11 +68,38 @@ class SettingPresenter:
             BmNotify().show_error_notify('save language failed')
 
     def update_theme(self, index):
-        """明暗切换"""
-        if index == 0:
-            theme_manager.set_theme('light')
-        else:
-            theme_manager.set_theme('dark')
+        """明暗切换：只保存主题并重启生效，避免运行期全局 QSS 重算卡顿"""
+        name = 'light' if index == 0 else 'dark'
+        if name == theme_manager.theme_name:
+            return
+        try:
+            with ProjectGlobal.RUNNING_SCRIPTS_LOCK:
+                running = list(ProjectGlobal.RUNNING_SCRIPTS)
+        except Exception:
+            running = []
+        parent = getattr(self.view, 'basic_page', None)
+        prompt = (
+            tr('Switching theme requires restarting the app and will stop '
+               'running scripts. Continue?') if running
+            else tr('Switching theme requires restarting the app. Continue?'))
+        if not XMessageBox.ask(parent, tr('Theme Settings'), prompt):
+            combo = getattr(parent, 'theme_combo', None)
+            if combo is not None:
+                combo.blockSignals(True)
+                combo.setCurrentIndex(
+                    0 if theme_manager.theme_name == 'light' else 1)
+                combo.blockSignals(False)
+            return
+        try:
+            settings = QSettings('XmSideUI', 'Theme')
+            settings.setValue('theme_name', name)
+            settings.sync()
+        except Exception as exc:
+            BM_LOG.warning(f"保存主题失败: {exc}")
+            BmNotify().show_error_notify(
+                tr('Failed to save theme setting'), in_window=True)
+            return
+        self.restart_app()
 
     def update_hotkey(self, index):
         from app.data import ConfigDatabase
@@ -157,6 +184,18 @@ class SettingPresenter:
         查看日志
         """
         async_logger_manager.open_log_file()
+
+    def open_session_log(self):
+        """
+        查看本次运行日志
+        """
+        try:
+            async_logger_manager.open_session_log()
+        except Exception as e:
+            BM_LOG.error(f'打开本次日志失败:{e}')
+            BmNotify().show_error_notify(
+                tr('Failed to open session log'), in_window=True,
+                position=XNotif.Pos.CENTER)
 
     def clear_log(self):
         """

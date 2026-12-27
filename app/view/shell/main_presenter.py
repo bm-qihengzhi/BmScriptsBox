@@ -32,6 +32,7 @@ class MainPresenter(QObject):
         self._work_manager = None
         self._hotkey_workers = {}
         self._text_menu_widget = None
+        self._tray_toggle_pending = False
 
     def start(self):
         QTimer.singleShot(0, self._init_work_manager)
@@ -102,8 +103,19 @@ class MainPresenter(QObject):
         self._text_menu_widget.activateWindow()
 
     def on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason):
-        if reason in (QSystemTrayIcon.DoubleClick, QSystemTrayIcon.Trigger):
-            self.activate_search.emit()
+        if reason not in (QSystemTrayIcon.DoubleClick,
+                          QSystemTrayIcon.Trigger):
+            return
+        # Windows 双击托盘会先发 Trigger 再发 DoubleClick；切换语义下
+        # 连续两次会互相抵消，合并短时间内的激活事件只切换一次
+        if self._tray_toggle_pending:
+            return
+        self._tray_toggle_pending = True
+        QTimer.singleShot(250, self._emit_tray_toggle)
+
+    def _emit_tray_toggle(self):
+        self._tray_toggle_pending = False
+        self.activate_search.emit()
 
     def on_tray_quit(self):
         self.shutdown()

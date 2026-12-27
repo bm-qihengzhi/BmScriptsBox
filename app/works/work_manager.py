@@ -4,8 +4,11 @@ Email: bmscriptsbox@163.com
 SPDX-License-Identifier: MIT
 SPDX-License-Identifier: LicenseRef-Commons-Clause
 """
+import threading
+
 from PySide6.QtCore import QObject, Signal
 
+import perf_trace
 from app.utils import BM_LOG
 
 
@@ -34,10 +37,28 @@ class WorkerManager(QObject):
         cm = get_clipboard_monitor()
         cm.start()
         cm.triggered.connect(self._on_fast_copy)
+        perf_trace.mark_once('boot:core-works-done')
 
 
     def start_delay_works(self):
-        """统一启动后台延迟线程（耗时服务，3秒后执行）"""
+        """统一启动后台延迟线程（耗时服务）。
+
+        钩子安装与 Flask 导入/启动原占 GUI 线程 1.5s+，整体放入工作线程；
+        monitor 信号跨线程自动走队列连接。
+        """
+        perf_trace.mark_once('boot:delay-works-start')
+
+        def _run():
+            try:
+                self._start_delay_works_impl()
+            except Exception as e:
+                BM_LOG.error(f"[后台启动] 延迟服务异常: {type(e).__name__}: {e}")
+            finally:
+                perf_trace.mark_once('boot:delay-works-done')
+
+        threading.Thread(target=_run, name='delay-works', daemon=True).start()
+
+    def _start_delay_works_impl(self):
         from app.servers.monitor import (get_mouse_monitor, get_double_monitor,
                                          get_hotkey_manager, get_wake_hotkey_monitor)
         from .work_http import FlaskWork

@@ -6,7 +6,23 @@ SPDX-License-Identifier: LicenseRef-Commons-Clause
 
 配置中心导航 ID、节点声明与可见性。
 """
+import importlib.util
+
 from xsideui import IconName, XI18N
+
+
+def _has_module(name: str) -> bool:
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ModuleNotFoundError):
+        return False
+
+
+# 启动期只判断模块是否存在，避免导入设置页重量级依赖
+HAS_WECHAT_PUSH = _has_module('app.view.setting_ui.push_win_set')
+HAS_SCRIPT_UPDATE = _has_module('app.cloud.view.update_win')
+HAS_USER = _has_module('app.cloud.view.user_win')
+HAS_PUBLISH = _has_module('app.cloud.view.publish_win')
 
 
 def _t(text):
@@ -67,13 +83,22 @@ def _leaf(nav_id, title, icon, keywords=(), action=False):
     }
 
 
-def build_tree(visible_ids=None):
-    """构造 XNavTree 节点配置；visible_ids 为 None 时展示全部。"""
+def build_tree(visible_ids=None, has_market=True):
+    """构造 XNavTree 节点配置；visible_ids 为 None 时展示全部。
+
+    无闭源模块时，脚本市场位置切换为「安装脚本」动作入口。
+    """
+    market_node = (
+        _leaf(NavId.SCRIPTS_MARKET, "Script Market", IconName.APPLICATION,
+              ("market", "store", "市场", "商店"))
+        if has_market else
+        _leaf(NavId.SCRIPTS_MARKET, "Install Script", IconName.APPLICATION,
+              ("install", "local", "安装", "本地"), action=True)
+    )
     scripts = [
         _leaf(NavId.SCRIPTS_INSTALLED, "Installed Scripts", IconName.CODE,
               ("scripts", "installed", "脚本", "已安装")),
-        _leaf(NavId.SCRIPTS_MARKET, "Script Market", IconName.APPLICATION,
-              ("market", "store", "市场", "商店")),
+        market_node,
         _leaf(NavId.SCRIPTS_PUBLISH, "Publish Script", IconName.UPLOAD,
               ("publish", "developer", "发布", "开发者")),
         _leaf(NavId.SCRIPTS_UPDATE, "Script Update", IconName.UPDATE,

@@ -9,20 +9,23 @@ SPDX-License-Identifier: LicenseRef-Commons-Clause
 import ctypes
 import importlib.util
 import random
+import time
 
-from PySide6.QtCore import QObject, QSize, Qt, QTimer
+from PySide6.QtCore import QEvent, QObject, QSize, Qt, QTimer
 from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QSystemTrayIcon
 
-from xsideui import XIcon, XI18N, tr
+from xsideui import XIcon, XI18N, theme_manager, tr
 
+import perf_trace
 from app.utils import BM_LOG, BmNotify, BmTools
-from app.view.config_center import NavId
 from app.view.index_ui import custom_rc
-from app.view.config_center.nav_spec import ACTION_NAV_IDS
+from app.view.config_center.nav_spec import (
+    ACTION_NAV_IDS, HAS_PUBLISH, HAS_SCRIPT_UPDATE, HAS_USER, HAS_WECHAT_PUSH,
+    NavId,
+)
 from app.view.config_center.pages.scripts_page import ScriptsPage
 from app.view.script_ui.script_pr import ScriptPresenter
-from app.view.setting_ui import SettingsController
 
 from .config_window import ConfigWindow
 from .launcher_window import LauncherWindow
@@ -31,10 +34,41 @@ from .tray_menu import build_tray_menu
 
 XIcon.add_resource_path(':/custom/')
 
-HAS_MARKET = importlib.util.find_spec(
-    'app.cloud.view.market_ui.market_win') is not None
-HAS_MARKET_CATALOG = importlib.util.find_spec(
-    'app.cloud.market_catalog') is not None
+# 启动首次生成 QSS 前预登记全部按钮样式组合：懒加载页面首次显示时不再触发全局样式重算
+# （基本设置页首次显示曾因新按钮组合触发 setStyleSheet 重算，实测 ~0.9s）
+_BUTTON_STYLE_COMBOS = tuple(
+    (variant, color)
+    for variant in ('solid', 'outlined', 'filled', 'text', 'link')
+    for color in ('primary', 'success', 'warning', 'danger', 'tertiary', 'secondary')
+)
+
+
+def _register_button_styles():
+    for variant, color in _BUTTON_STYLE_COMBOS:
+        theme_manager.register_button_style(variant, color)
+    # 若样式表已提前应用（generated=True 时会标 dirty），这里立即刷一次清除 dirty，
+    # 避免首个懒加载页面首次显示再触发全局 QSS 重算
+    flush = getattr(theme_manager, 'flush_button_style_combos', None)
+    if callable(flush):
+        flush()
+
+
+# 重页（构造 / 首次显示百毫秒级以上）：只在配置窗口不可见时预热
+_PREWARM_HEAVY_NAVS = frozenset({
+    NavId.SCRIPTS_INSTALLED, NavId.SCRIPTS_MARKET,
+    NavId.SCRIPTS_UPDATE, NavId.SYS_BASIC,
+})
+
+# find_spec 对「父包不存在」的子模块路径会抛 ModuleNotFoundError，而非返回 None；
+# 打包版带 app.cloud，源码仓库没有，必须兜住才能从源码启动
+try:
+    HAS_MARKET = importlib.util.find_spec(
+        'app.cloud.view.market_ui.market_win') is not None
+    HAS_MARKET_CATALOG = importlib.util.find_spec(
+        'app.cloud.market_catalog') is not None
+except ModuleNotFoundError:
+    HAS_MARKET = False
+    HAS_MARKET_CATALOG = False
 if HAS_MARKET_CATALOG:
     from app.cloud.market_catalog import MarketCatalogService
 
@@ -44,7 +78,12 @@ class ApplicationShell(QObject):
 
     def __init__(self, initial_args=None):
         super().__init__()
+        _register_button_styles()
         self.args = initial_args
+        self._last_user_input = 0.0
+        app = QApplication.instance()
+        if app is not None:
+            app.installEventFilter(self)
         self._tray_started = False
         self._closed = False
         self._pending_update = None
@@ -63,14 +102,18 @@ class ApplicationShell(QObject):
             MarketCatalogService(self) if HAS_MARKET_CATALOG else None)
         self._script_presenter = ScriptPresenter()
         self._script_presenter.scripts_loaded.connect(self._on_scripts_loaded)
-        self.settings_controller = SettingsController(self)
+        self.settings_controller = None
 
+        perf_trace.mark('boot:launcher-window-start')
         self.launcher = LauncherWindow(
             self._script_presenter, self, self._launcher_size(),
             market_catalog=self.market_catalog)
+        perf_trace.mark('boot:launcher-window-done')
+        perf_trace.mark('boot:config-window-start')
         self.config = ConfigWindow(
             self._page_factories(), self._handle_nav_action, self,
-            self._config_size())
+            self._config_size(), has_market=HAS_MARKET)
+        perf_trace.mark('boot:config-window-done')
         self._last_window = self.launcher
 
         try:
@@ -88,25 +131,23 @@ class ApplicationShell(QObject):
         self._app_update_timer.setInterval(6 * 60 * 60 * 1000)
         self._app_update_timer.timeout.connect(self._poll_app_updates)
         self._app_update_timer.start()
-        self.settings_controller.script_updates_changed.connect(
-            self._on_script_updates)
-
+        # 堆快照触发检查：仅性能追踪启用时起 5s 定时器（默认零开销）
+        if perf_trace.is_enabled():
+            self._heap_check_timer = QTimer(self)
+            self._heap_check_timer.setInterval(5000)
+            self._heap_check_timer.timeout.connect(perf_trace.maybe_dump_heap)
+            self._heap_check_timer.start()
         self.launcher.navigate_requested.connect(self.navigate)
         self.launcher.switch_window_requested.connect(self._switch_to_config)
         self.config.launcher_requested.connect(self.show_launcher)
         self.config.navigate_requested.connect(self.navigate)
         self.config.switch_window_requested.connect(self._switch_to_launcher)
-        self.settings_controller.login_badge.connect(self.on_login_badge)
-        self.settings_controller.language_changed.connect(self.config.retranslate)
-        self.settings_controller.language_changed.connect(
-            self._rebuild_tray_menu)
-        self.settings_controller.install_finished.connect(
-            self.on_install_finished)
-        self.settings_controller.restart_requested.connect(self.restart_app)
 
+        perf_trace.mark('boot:tray-start')
         self._init_presenter_signals()
         self._init_script_run_window()
         self._create_system_tray()
+        perf_trace.mark('boot:tray-done')
         BmNotify.initialize(self.launcher)
         # 在 Flask 启动前探测固定端口，避免把盒子自己误判为占用者
         if self._detect_http_port_conflict():
@@ -115,6 +156,8 @@ class ApplicationShell(QObject):
         QTimer.singleShot(0, self._start_scripts)
         QTimer.singleShot(1000, self._start_scheduled_work)
         QTimer.singleShot(1500, self._ensure_htmlinvoke)
+        QTimer.singleShot(2000, self._prewarm_page_modules)
+        QTimer.singleShot(3000, self._prewarm_page_widgets)
         QTimer.singleShot(5000, self._refresh_script_updates)
         QTimer.singleShot(8000, self._startup_backup_and_check)
         if self.market_catalog is not None:
@@ -152,26 +195,150 @@ class ApplicationShell(QObject):
     def launch(self):
         from app.data.database import ConfigDatabase
         config = ConfigDatabase().get_all()
+        # 首屏显示后延迟构造设置控制器，避免其控件树阻塞首屏；用户操作中则继续让路
+        QTimer.singleShot(500, self._prewarm_settings_controller)
         if config.get('start_to_tray', False):
             self._tray_started = True
             BmNotify().show_success_notify(
                 tr('BmScriptsBox is running in the system tray'), duration=3000,
                 show_close=False)
             return
+        if config.get('default_panel') == 'config':
+            self.show_config()
+            return
         self.show_launcher()
+
+    def _prewarm_settings_controller(self):
+        """空闲时再构造设置控制器；用户 2 秒内有操作则延后，避免与交互抢主线程"""
+        if self._closed or self.settings_controller is not None:
+            return
+        if time.monotonic() - self._last_user_input < 2.0:
+            QTimer.singleShot(500, self._prewarm_settings_controller)
+            return
+        self._ensure_settings_controller()
+
+    def _ensure_settings_controller(self):
+        """首屏后或首次访问设置页时构造设置控制器并接入信号（幂等）"""
+        if self.settings_controller is not None or self._closed:
+            return self.settings_controller
+        perf_trace.mark('boot:settings-controller-start')
+        from app.view.setting_ui import SettingsController
+        self.settings_controller = SettingsController(self)
+        perf_trace.mark('boot:settings-controller-done')
+        self.settings_controller.script_updates_changed.connect(
+            self._on_script_updates)
+        self.settings_controller.check_updates_requested.connect(
+            self._on_manual_check_updates)
+        self.settings_controller.login_badge.connect(self.on_login_badge)
+        self.settings_controller.language_changed.connect(self.config.retranslate)
+        self.settings_controller.language_changed.connect(
+            self._rebuild_tray_menu)
+        self.settings_controller.install_finished.connect(
+            self.on_install_finished)
+        self.settings_controller.restart_requested.connect(self.restart_app)
+        return self.settings_controller
 
     def _start_scripts(self):
         self._script_presenter.load_scripts()
 
-    @staticmethod
-    def _ensure_htmlinvoke():
-        """确保 HtmlInvoke 共享窗口服务已安装并预热热窗口池（best-effort）"""
+    def _ensure_htmlinvoke(self):
+        """后台确保 HtmlInvoke 共享窗口服务已安装并预热热窗口池（不阻塞界面）"""
+        import threading
         from app.utils import htmlinvoke
-        if htmlinvoke.ensure_installed():
-            htmlinvoke.start_daemon()
+
+        perf_trace.mark_once('boot:htmlinvoke-start')
+
+        def _worker():
+            if htmlinvoke.ensure_installed(
+                    should_abort=lambda: self._closed) and not self._closed:
+                htmlinvoke.start_daemon()
+            perf_trace.mark_once('boot:htmlinvoke-done')
+
+        threading.Thread(target=_worker, daemon=True,
+                         name='htmlinvoke-init').start()
+
+    @staticmethod
+    def _prewarm_page_modules():
+        """后台预热配置页模块导入，避免首次点击导航时阻塞 GUI 线程。"""
+        import importlib
+        import threading
+
+        modules = [
+            'app.view.hotkey_ui',
+            'app.view.context_ui',
+            'app.view.fast_text_ui',
+            'app.view.scheduled_ui',
+            'app.view.config_center.pages.scripts_page',
+            'app.view.setting_ui.about_win',
+        ]
+        if HAS_MARKET:
+            modules.append('app.view.config_center.pages.market_page')
+
+        def _worker():
+            for name in modules:
+                try:
+                    importlib.import_module(name)
+                except Exception as exc:
+                    BM_LOG.warning(f"预热页面模块失败 {name}: {exc}")
+
+        threading.Thread(target=_worker, daemon=True,
+                         name='page-modules-prewarm').start()
+
+    def _prewarm_page_widgets(self):
+        """启动空闲时分批构造高频配置页，消除首次点击的同步构造卡顿。"""
+        if self._closed:
+            return
+        # 轻量页在前、重页在后：用户打开配置面板后仍可把剩余轻量页预热完
+        self._prewarm_nav_queue = [
+            NavId.AUTO_HOTKEY,
+            NavId.AUTO_CONTEXT,
+            NavId.AUTO_FAST_COPY,
+            NavId.AUTO_SCHEDULER,
+            NavId.SCRIPTS_INSTALLED,
+        ]
+        if HAS_MARKET:
+            self._prewarm_nav_queue.append(NavId.SCRIPTS_MARKET)
+        if HAS_SCRIPT_UPDATE:
+            self._prewarm_nav_queue.append(NavId.SCRIPTS_UPDATE)
+        self._prewarm_nav_queue.append(NavId.SYS_BASIC)
+        self._prewarm_timer = QTimer(self)
+        self._prewarm_timer.setInterval(300)
+        self._prewarm_timer.timeout.connect(self._prewarm_next_page)
+        self._prewarm_timer.start()
+
+    def _prewarm_next_page(self):
+        if self._closed or not self._prewarm_nav_queue:
+            self._stop_prewarm_timer()
+            return
+        if self._prewarm_nav_queue[0] in _PREWARM_HEAVY_NAVS and self.config.isVisible():
+            # 用户正在操作配置窗口：重页留到窗口关闭后再预热，不遮挡交互
+            return
+        if time.monotonic() - self._last_user_input < 2.0:
+            # 用户最近有键鼠操作：让路，避免预热与交互抢主线程
+            return
+        nav_id = self._prewarm_nav_queue.pop(0)
+        try:
+            self.config.prewarm_page(nav_id)
+        except Exception as exc:
+            BM_LOG.warning(f"预热配置页失败 {nav_id}: {exc}")
+        if not self._prewarm_nav_queue:
+            self._stop_prewarm_timer()
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.MouseButtonPress, QEvent.KeyPress):
+            self._last_user_input = time.monotonic()
+        return super().eventFilter(obj, event)
+
+    def _stop_prewarm_timer(self):
+        timer = getattr(self, '_prewarm_timer', None)
+        if timer is not None:
+            timer.stop()
+            self._prewarm_timer = None
 
     def _on_scripts_loaded(self, scripts):
         self._scripts_cache = list(scripts or [])
+        perf_trace.mark_once(
+            'boot:scripts-loaded', f'{len(self._scripts_cache)} scripts')
         if self.scripts_page is not None:
             self.scripts_page.set_scripts(self._scripts_cache)
 
@@ -182,6 +349,7 @@ class ApplicationShell(QObject):
         app_timer = getattr(self, '_app_update_timer', None)
         if app_timer is not None:
             app_timer.stop()
+        self._stop_prewarm_timer()
         if self._update_check is not None:
             try:
                 self._update_check.stop()
@@ -213,7 +381,8 @@ class ApplicationShell(QObject):
                 BM_LOG.error("定时任务关闭失败: %s" % exc)
             self._scheduled_work = None
         self.config.shutdown()
-        self.settings_controller.shutdown()
+        if self.settings_controller is not None:
+            self.settings_controller.shutdown()
         self.launcher.shutdown()
         self._script_presenter.shutdown()
         self.presenter.shutdown()
@@ -306,7 +475,7 @@ class ApplicationShell(QObject):
             self.show_config()
             return
         if nav_id == NavId.SCRIPTS_MARKET and not HAS_MARKET:
-            self.show_config(NavId.SCRIPTS_INSTALLED)
+            self._handle_nav_action(nav_id)
             return
         if nav_id in ACTION_NAV_IDS:
             self._handle_nav_action(nav_id)
@@ -316,6 +485,15 @@ class ApplicationShell(QObject):
     def _handle_nav_action(self, nav_id):
         if nav_id == NavId.SYS_CHECK_UPDATE:
             self._check_updates()
+        elif nav_id == NavId.SCRIPTS_MARKET and not HAS_MARKET:
+            self._show_install_window()
+
+    def _show_install_window(self):
+        """无闭源模块时，通过导航「安装脚本」打开开源层安装窗口"""
+        from app.view.script_ui.script_win_inst import InstallScriptWindow
+        window = InstallScriptWindow(show_local=True, parent=self.config)
+        window.success_signal.connect(self.on_install_finished)
+        window.exec()
 
     def open_wechat_push_page(self):
         self.show_config(NavId.SYS_PUSH)
@@ -329,14 +507,21 @@ class ApplicationShell(QObject):
             NavId.AUTO_HOTKEY: self._create_hotkey_page,
             NavId.AUTO_FAST_COPY: self._create_fast_copy_page,
             NavId.AUTO_SCHEDULER: self._create_scheduler_page,
-            NavId.SYS_BASIC: lambda: self.settings_controller.page(
-                NavId.SYS_BASIC),
         }
+        setting_ids = [NavId.SYS_BASIC, NavId.SYS_ABOUT]
+        if HAS_SCRIPT_UPDATE:
+            setting_ids.append(NavId.SCRIPTS_UPDATE)
+        if HAS_WECHAT_PUSH:
+            setting_ids.append(NavId.SYS_PUSH)
+        if HAS_USER:
+            setting_ids.append(NavId.SYS_ACCOUNT)
+        if HAS_PUBLISH:
+            setting_ids.append(NavId.SCRIPTS_PUBLISH)
+        for nav_id in setting_ids:
+            factories[nav_id] = (
+                lambda nid=nav_id: self._ensure_settings_controller().page(nid))
         if HAS_MARKET:
             factories[NavId.SCRIPTS_MARKET] = self._create_market_page
-        for nav_id in self.settings_controller.available_ids():
-            factories.setdefault(
-                nav_id, lambda nid=nav_id: self.settings_controller.page(nid))
         return factories
 
     def _create_scripts_page(self):
@@ -372,11 +557,13 @@ class ApplicationShell(QObject):
         """随应用启动定时任务调度器（与定时任务页生命周期解耦）"""
         if self._scheduled_work is not None:
             return self._scheduled_work
+        perf_trace.mark_once('boot:scheduled-start')
         from app.works.work_scheduled import ScheduledWork
         self._scheduled_work = ScheduledWork()
         self._scheduled_work.ready.connect(self._on_scheduler_ready)
         self._scheduled_work.failed.connect(self._on_scheduler_failed)
         self._scheduled_work.start()
+        perf_trace.mark_once('boot:scheduled-done')
         return self._scheduled_work
 
     def _on_scheduler_ready(self):
@@ -410,19 +597,55 @@ class ApplicationShell(QObject):
         if checker is not None:
             checker.check(force=force)
 
+    def _on_manual_check_updates(self):
+        if not HAS_MARKET:
+            return
+        self._manual_script_check = True
+        if getattr(self, '_visible_window', lambda: None)() is None:
+            # 窗口隐藏时直接打开配置窗口的脚本更新页，检查过程与结果都在页面里可见
+            self.show_config(NavId.SCRIPTS_UPDATE)
+        self._refresh_script_updates(force=True)
+
     def on_script_auto_update_changed(self, enabled: bool):
+        if not HAS_MARKET:
+            return
         if enabled:
             self.config.set_script_updates(False)
         self._refresh_script_updates(force=True)
 
     def _on_script_updates_checked(self, remote_data, count):
         from app.cloud.works.script_update_badge import is_script_auto_update_enabled
-        if is_script_auto_update_enabled():
+        manual = bool(getattr(self, '_manual_script_check', False))
+        self._manual_script_check = False
+        auto_enabled = is_script_auto_update_enabled()
+        update_page = (self.settings_controller._pages.get(NavId.SCRIPTS_UPDATE)
+                       if self.settings_controller is not None else None)
+        if update_page is not None:
+            update_page.update_remote_version(remote_data, notify=False)
+            update_page.check_finished.emit(count)
+        config = getattr(self, 'config', None)
+        page_visible = bool(
+            config is not None and config.isVisible() and not config.isMinimized()
+            and update_page is not None)
+        page_will_notify = page_visible and (count <= 0 or auto_enabled)
+        if manual and not page_will_notify:
+            if count > 0:
+                BmNotify().show_warning_notify(
+                    XI18N.x_tr('%1 scripts have updates').replace('%1', str(count)),
+                    duration=3000, show_close=True, in_window=True)
+            else:
+                BmNotify().show_info_notify(
+                    tr('Already up to date'), duration=2500,
+                    show_close=False, in_window=True)
+        if auto_enabled:
             self.config.set_script_updates(False)
             if count > 0:
                 self._start_auto_script_update(remote_data)
             return
-        self._on_script_updates(count)
+        if manual:
+            self._on_script_updates(count, notify=False)
+        else:
+            self._on_script_updates(count)
 
     def _start_auto_script_update(self, remote_data):
         work = getattr(self, '_auto_script_update_work', None)
@@ -460,16 +683,21 @@ class ApplicationShell(QObject):
             self._script_presenter.refresh_scripts()
         except Exception as exc:
             BM_LOG.warning(f"自动更新后刷新脚本列表失败: {exc}")
+        update_page = (self.settings_controller._pages.get(NavId.SCRIPTS_UPDATE)
+                       if self.settings_controller is not None else None)
+        if update_page is not None and getattr(update_page, '_all_remote', None):
+            update_page.update_remote_version(update_page._all_remote,
+                                              notify=False)
         self.config.set_script_updates(False)
 
-    def _on_script_updates(self, count):
+    def _on_script_updates(self, count, notify=True):
         from app.cloud.works.script_update_badge import is_script_auto_update_enabled
         if is_script_auto_update_enabled():
             self.config.set_script_updates(False)
             return
         self.config.set_script_updates(count > 0)
         # 后台检查在启动器/搜索面板可见时也要提示，而不只是配置中心导航圆点
-        if count > 0 and self.launcher.isVisible():
+        if notify and count > 0 and self.launcher.isVisible():
             BmNotify().show_warning_notify(
                 XI18N.x_tr('%1 scripts have updates').replace('%1', str(count)),
                 in_window=True, duration=3000, show_close=True)
@@ -488,7 +716,7 @@ class ApplicationShell(QObject):
     @classmethod
     def _launcher_size(cls):
         avail = cls._available_geometry()
-        width = min(max(int(avail.width() * 0.12), 720), 860)
+        width = min(max(int(avail.width() * 0.12), 820), 960)
         height = min(max(int(avail.height() * 0.5), 440), 520)
         width = min(width, max(320, avail.width() - 40))
         height = min(height, max(320, avail.height() - 20))
@@ -519,7 +747,7 @@ class ApplicationShell(QObject):
             user32.keybd_event(0x12, 0, 0, 0)
             user32.SetForegroundWindow(hwnd)
             user32.keybd_event(0x12, 0, 2, 0)
-            user32.ShowWindow(hwnd, 5)
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE，最小化窗口也能还原
             user32.SetActiveWindow(hwnd)
         except Exception:
             pass
@@ -587,12 +815,51 @@ class ApplicationShell(QObject):
             # 参数表单是"脚本等你填参数"的临时模态，可以被唤醒手势安全取消；
             # 否则它会把双击 Ctrl 永久吃掉（表单在后台/被遮住时表现为"唤不出来"）
             if self._dismiss_pick_modal(modal):
-                self.show_launcher()
+                self._show_default_panel()
                 return
             self.bring_to_front(modal)
             return
         # 不可见的模态（父窗口已隐藏等）不再拦截唤醒
-        self.show_launcher()
+        # 最小化视为隐藏：直接恢复显示，不进入切换分支，避免重复触发时又隐藏
+        if ((self.launcher.isVisible() and self.launcher.isMinimized())
+                or (self.config.isVisible() and self.config.isMinimized())):
+            self._show_default_panel()
+            return
+        shown = ((self.launcher.isVisible()
+                  and not self.launcher.isMinimized())
+                 or (self.config.isVisible()
+                     and not self.config.isMinimized()))
+        if not shown:
+            self._show_default_panel()
+            return
+        # 可见但被其他程序窗口遮挡：置顶而不是隐藏
+        if not self._is_panel_foreground():
+            self.bring_to_front(self._visible_window() or self.launcher)
+            return
+        # 可见且在前台：再按一次隐藏
+        self._hide_windows()
+
+    def _is_panel_foreground(self) -> bool:
+        """前台窗口是否为盒子的启动器或配置面板"""
+        try:
+            user32 = ctypes.windll.user32
+            user32.GetForegroundWindow.restype = ctypes.c_void_p
+            user32.GetAncestor.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            user32.GetAncestor.restype = ctypes.c_void_p
+            fg = user32.GetForegroundWindow()
+            root = user32.GetAncestor(fg, 2) if fg else None  # GA_ROOT
+            hwnds = (int(self.launcher.winId()), int(self.config.winId()))
+            return bool(root) and root in hwnds
+        except Exception:
+            active = QApplication.activeWindow()
+            return active is self.launcher or active is self.config
+
+    def _show_default_panel(self):
+        from app.data.database import ConfigDatabase
+        if ConfigDatabase().get_all().get('default_panel') == 'config':
+            self.show_config()
+        else:
+            self.show_launcher()
 
     @staticmethod
     def _dismiss_pick_modal(modal) -> bool:
@@ -658,8 +925,13 @@ class ApplicationShell(QObject):
     # ---------- 更新 ----------
 
     def _check_updates(self):
+        if not HAS_MARKET:
+            return
         if self._update_check is not None and self._update_check.isRunning():
             return
+        if getattr(self, '_visible_window', lambda: None)() is None:
+            # 窗口隐藏时直接打开配置窗口，检查结果通过 XNotif 窗口外通知/更新窗口展示
+            self.show_config()
         try:
             from app.cloud.works import CheckUpdateWork
             self._update_check = CheckUpdateWork(self)
@@ -778,6 +1050,7 @@ class ApplicationShell(QObject):
 
     def _startup_backup_and_check(self):
         """启动后台：数据库完整性自检 + 每日自动备份（失败不影响使用）"""
+        perf_trace.mark_once('boot:backup-start')
         try:
             from app.utils import backup_manager
             ok, message = backup_manager.check_database_integrity()
@@ -788,6 +1061,8 @@ class ApplicationShell(QObject):
             backup_manager.maybe_create_daily_backup()
         except Exception as exc:
             BM_LOG.warning(f"启动备份/数据库检查失败: {exc}")
+        finally:
+            perf_trace.mark_once('boot:backup-done')
 
     def _on_update_completed(self, save_dir: str):
         try:
@@ -820,12 +1095,16 @@ class ApplicationShell(QObject):
         self.tray = QSystemTrayIcon(self)
         self.tray.setIcon(QIcon(BmTools.get_logo_path()))
         self.tray.setToolTip(tr('BmScriptsBox'))
-        self._tray_menu = build_tray_menu(
-            self.launcher, self._on_activate_search, self._on_config_menu,
-            self.close_app)
+        self._tray_menu = self._make_tray_menu()
         self.tray.setContextMenu(self._tray_menu)
         self.tray.activated.connect(self.presenter.on_tray_activated)
         self.tray.show()
+
+    def _make_tray_menu(self):
+        return build_tray_menu(
+            self.launcher, self._on_activate_search, self._on_config_menu,
+            self._check_updates, self._on_manual_check_updates, self.close_app,
+            has_market=HAS_MARKET)
 
     def _on_config_menu(self):
         self.show_config()
@@ -834,9 +1113,7 @@ class ApplicationShell(QObject):
         if not hasattr(self, 'tray'):
             return
         old_menu = getattr(self, '_tray_menu', None)
-        self._tray_menu = build_tray_menu(
-            self.launcher, self._on_activate_search, self._on_config_menu,
-            self.close_app)
+        self._tray_menu = self._make_tray_menu()
         self.tray.setContextMenu(self._tray_menu)
         if old_menu is not None:
             old_menu.deleteLater()

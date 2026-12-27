@@ -15,7 +15,8 @@ from PySide6.QtWidgets import (
     QTextEdit,
 )
 
-from xsideui import XButtonVariant, XPushButton, XSize, XWidget, tr
+from xsideui import XButtonVariant, XPushButton, XSize, XWidget, XColor, \
+    IconName, tr, XI18N
 
 from app.utils import BmTools
 from app.view.config_center import ConfigCenter, NavId
@@ -27,24 +28,26 @@ class ConfigWindow(XWidget):
     switch_window_requested = Signal()
 
     def __init__(self, page_factories, action_handler, shell, size,
-                 parent=None):
+                 parent=None, has_market=True):
         super().__init__(
-            title=tr('BmScriptsBox Config Center'),
+            title=XI18N.x_tr('BmScriptsBox Config Panel'),
             parent=parent,
             show_animation=True,
             show_duration=220,
             show_offset=8,
             auto_size_on_first_show=False,
             center_on_first_show=True,
+            show_dark=False,
         )
         self._shell = shell
-        self.set_title(tr('Config Center'))
+        self.set_title(XI18N.x_tr('BmScriptsBox Config Panel'))
         self.hide_maximize_button()
-        self._create_back_to_search()
         self._create_donate()
+        self._create_back_to_search()
         self.set_logo(BmTools.get_logo_path())
 
-        self.config_center = ConfigCenter(page_factories, action_handler)
+        self.config_center = ConfigCenter(
+            page_factories, action_handler, has_market=has_market)
         self.addWidget(self.config_center)
         self.config_center.launcher_requested.connect(
             self.launcher_requested.emit)
@@ -76,6 +79,12 @@ class ConfigWindow(XWidget):
 
     def show_page(self, nav_id=None):
         self.config_center.show_page(nav_id)
+
+    def page_for(self, nav_id):
+        return self.config_center.page_for(nav_id)
+
+    def prewarm_page(self, nav_id):
+        return self.config_center.prewarm_page(nav_id)
 
     def current_nav_id(self):
         return self.config_center.current_nav_id()
@@ -129,10 +138,12 @@ class ConfigWindow(XWidget):
     # ---------- 标题栏 ----------
 
     def _create_back_to_search(self):
-        """标题栏显式返回搜索面板入口，无需知道 Tab 快捷键也能切回"""
+        """标题栏切换到搜索面板的图标按钮（无文字、中性色，位于捐赠右侧）"""
         self.back_to_search_btn = XPushButton(
-            tr('Back to Search'),
-            variant=XButtonVariant.TEXT, size=XSize.SMALL)
+            '', icon=IconName.SWITCH,
+            variant=XButtonVariant.TEXT, color=XColor.SECONDARY,
+            size=XSize.SMALL)
+        self.back_to_search_btn.setToolTip(XI18N.x_tr('Back to Search'))
         self.back_to_search_btn.clicked.connect(self.launcher_requested.emit)
         self.add_title_bar_widget(self.back_to_search_btn)
 

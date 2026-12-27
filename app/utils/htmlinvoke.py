@@ -8,6 +8,7 @@ HtmlInvoke 共享窗口服务的盒子侧配置与生命周期（最小实现）
 """
 import os
 import subprocess
+import time
 from pathlib import Path
 
 from app.utils import BM_LOG
@@ -18,6 +19,7 @@ from app.utils.tools import BmTools
 # 随盒子退出由 --watch-pid 与 stop_daemon() 保证清理
 IPC_ENDPOINT = r'\\.\pipe\bm-scriptsbox-htmlinvoke'
 POOL_SIZE = 2  # 预热隐藏热窗口；normalize_pool 自动维持容量
+INSTALL_RETRY_DELAYS = (2, 5, 10, 20)  # 安装失败退避重试间隔（秒）
 
 
 def get_shim() -> Path:
@@ -68,17 +70,43 @@ def build_env() -> dict:
     }
 
 
-def ensure_installed():
-    """确保 htmlinvoke 已安装且真实程序可用（缺失时重下；失败不影响盒子）"""
-    if is_ready():
-        return True
+def _upgrade_if_newer(should_abort=None):
+    """已就绪时轻量探测云端版本并按需升级（仅 htmlinvoke；失败保留本地版本）"""
+    if should_abort and should_abort():
+        return
+    before = get_bin()
     try:
         from app.servers.packages import PackagesManager
-        PackagesManager().install_cli('htmlinvoke')
-        return is_ready()
+        PackagesManager().install_cli('htmlinvoke', check_cloud_update=True)
     except Exception as exc:
-        BM_LOG.warning(f"htmlinvoke 安装失败（不影响盒子启动）: {exc}")
-        return False
+        BM_LOG.info(f"检查 htmlinvoke 更新失败（继续使用本地版本）: {exc}")
+        return
+    if get_bin() != before:
+        # 升级了真实程序：停掉可能仍由旧版拉起的 daemon，随后由 start_daemon 用新版重启
+        stop_daemon()
+
+
+def ensure_installed(should_abort=None):
+    """确保 htmlinvoke 已安装且真实程序可用；已就绪时检查云端更新，未就绪时退避重试安装"""
+    if is_ready():
+        _upgrade_if_newer(should_abort)
+        return True
+    from app.servers.packages import PackagesManager
+    attempts = len(INSTALL_RETRY_DELAYS) + 1
+    for attempt in range(1, attempts + 1):
+        if should_abort and should_abort():
+            return False
+        try:
+            PackagesManager().install_cli('htmlinvoke')
+            if is_ready():
+                return True
+            BM_LOG.warning(f"htmlinvoke 第 {attempt}/{attempts} 次安装后程序仍不可用")
+        except Exception as exc:
+            BM_LOG.warning(f"htmlinvoke 第 {attempt}/{attempts} 次安装失败: {exc}")
+        if attempt < attempts and not (should_abort and should_abort()):
+            time.sleep(INSTALL_RETRY_DELAYS[attempt - 1])
+    BM_LOG.error("htmlinvoke 多次重试后仍未安装成功")
+    return False
 
 
 def start_daemon():

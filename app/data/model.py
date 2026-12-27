@@ -43,6 +43,7 @@ class Script(BaseModel):
     version = CharField()                    # 版本
     desc = TextField(null=True)              # 描述
     badge = CharField(null=True)             # 标签
+    category = CharField(default='')         # 用户自定义分类（本地状态，脚本更新不覆盖）
     pin = BooleanField(default=False)        # 置顶
 
     # --- 2. Runtime (运行环境) ---
@@ -95,6 +96,8 @@ class Config(BaseModel):
     auto_backup_enabled = BooleanField(default=True)  # 是否启用每日自动备份
     auto_backup_dir = TextField(default='')  # 自动备份输出目录（空 = BmData/backups）
     script_auto_update = BooleanField(default=True)  # 是否开启脚本自动更新（市场脚本静默更新）
+    script_categories = TextField(default='[]')      # 自定义分类清单（JSON 数组，含暂为空的分类）
+    debug_mode = BooleanField(default=False)         # 调试模式：记录 INFO 及以上日志（关闭仅 WARNING+）
 
     class Meta:
         table_name = "app_config"
@@ -368,6 +371,30 @@ def ensure_tables():
         pass  # 列已存在
     if ver < 9:
         db.execute_sql("PRAGMA user_version = 9")
+    # 迁移 v10：脚本自定义分类
+    try:
+        db.execute_sql(
+            "ALTER TABLE app_scripts ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+    except Exception:
+        pass  # 列已存在
+    if ver < 10:
+        db.execute_sql("PRAGMA user_version = 10")
+    # 迁移 v11：自定义分类清单（允许空分类）
+    try:
+        db.execute_sql(
+            "ALTER TABLE app_config ADD COLUMN script_categories TEXT NOT NULL DEFAULT '[]'")
+    except Exception:
+        pass  # 列已存在
+    if ver < 11:
+        db.execute_sql("PRAGMA user_version = 11")
+    # 迁移 v12：调试模式开关
+    try:
+        db.execute_sql(
+            "ALTER TABLE app_config ADD COLUMN debug_mode INTEGER NOT NULL DEFAULT 0")
+    except Exception:
+        pass  # 列已存在
+    if ver < 12:
+        db.execute_sql("PRAGMA user_version = 12")
     if not Config.select().exists():
         Config.create(
             mouse_middle=True,

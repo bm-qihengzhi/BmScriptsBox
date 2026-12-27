@@ -18,6 +18,23 @@ _ROOT = (Path(sys.executable).parent if getattr(sys, 'frozen', False)
 if not getattr(sys, 'frozen', False):
     sys.path.insert(0, str(_ROOT))
 
+try:
+    import perf_trace
+except ImportError:
+    # 发布清单若未带上根目录 perf_trace.py，降级为 noop，避免阻断启动
+    import types
+    perf_trace = sys.modules['perf_trace'] = types.SimpleNamespace(
+        is_enabled=lambda: False, enable=lambda: None,
+        enable_alloc_trace=lambda: None, maybe_dump_heap=lambda: None,
+        mark=lambda *a, **k: None, mark_once=lambda *a, **k: None)
+
+# 性能追踪默认关闭；按需启用，避免影响终端用户
+if '--trace-perf' in sys.argv or os.environ.get('BM_TRACE_PERF') == '1':
+    perf_trace.enable()
+if '--trace-alloc' in sys.argv or os.environ.get('BM_TRACE_ALLOC') == '1':
+    perf_trace.enable_alloc_trace()
+perf_trace.mark('boot:entry')
+
 # 启动早期接管崩溃输出：windowed 版 exe 没有控制台，native 崩溃（如 DLL 缺失、
 # PySide6 与解释器版本不匹配）会直接静默退出，这里把栈写进 BmLogs/crash.log
 _CRASH_LOG = _ROOT / 'BmLogs' / 'crash.log'
@@ -167,6 +184,7 @@ if '--repair-runtime' in sys.argv:
 
 # 跨版本升级残留自愈（必须在导入 PySide6 之前）
 _ensure_runtime_clean()
+perf_trace.mark('boot:runtime-check')
 
 # 加载纯 Python 包 zip（嵌入式打包需要、不用可注释）
 _pure_zip = _ROOT / 'runtime' / 'Lib' / 'site-packages' / '_pure_packages.zip'
@@ -180,17 +198,7 @@ try:
 except ImportError as exc:
     _fatal(f'PySide6 导入失败：{exc}\n\n运行时目录可能与当前 Python 版本不匹配。\n'
            f'Python: {sys.version.split()[0]}\n运行环境: {sys.executable}')
-
-try:
-    from app.view.shell.app_shell import ApplicationShell
-    from app.utils.tools import BmTools
-    from app.utils.crash_guard import (
-        install_python_hooks, install_qt_message_handler,
-        write_lifecycle_marker,
-    )
-except Exception:
-    _fatal('应用模块导入失败：\n\n' + traceback.format_exc())
-
+perf_trace.mark('boot:pyside6-import')
 
 main_window = None
 
@@ -212,39 +220,94 @@ def watch_console():
             ctypes.windll.kernel32.FreeConsole()
 
 
+def _show_splash():
+    """启动早期直接显示盒子 SVG logo，避免双击后长时间无反馈"""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QIcon, QPixmap
+    from PySide6.QtWidgets import QSplashScreen
+    from app.utils.tools import BmTools
+
+    pix = QIcon(BmTools.get_logo_path()).pixmap(128, 128)
+    if pix.isNull():
+        pix = QPixmap(128, 128)
+        pix.fill(Qt.white)
+    splash = QSplashScreen(pix, Qt.WindowStaysOnTopHint)
+    splash.show()
+    splash.repaint()
+    return splash
+
+
 def main():
     app_id = "BmScriptsBox_Unique_ID"
+    try:
+        from app.utils.tools import BmTools
+        from app.utils.crash_guard import (
+            install_python_hooks, install_qt_message_handler,
+            write_lifecycle_marker,
+        )
+    except Exception:
+        _fatal('应用模块导入失败：\n\n' + traceback.format_exc())
     install_python_hooks()
+
+    # 启动早期应用调试模式（只读查配置，避免 log_manager 与 ORM 循环导入）
+    try:
+        import sqlite3
+        db_file = _ROOT / 'BmData' / 'app_scripts.db'
+        if db_file.is_file():
+            conn = sqlite3.connect(str(db_file), timeout=1)
+            try:
+                row = conn.execute(
+                    'SELECT debug_mode FROM app_config WHERE id = 1').fetchone()
+            finally:
+                conn.close()
+            if row and row[0]:
+                from app.utils.log_manager import async_logger_manager
+                async_logger_manager.set_debug_mode(True)
+    except Exception:
+        pass
 
     # 1. 预检查
     if BmTools.is_already_running(app_id):
         sys.exit(0)
 
-    # 2. 创建应用实例
+    # 2. 创建应用实例并尽早显示启动画面（重模块导入放到画面之后）
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
+    perf_trace.mark('boot:qapp')
+    splash = _show_splash()
+    perf_trace.mark('boot:splash-show')
     install_qt_message_handler()
 
-    # 3.  单例守护
+    # 3. 单例守护
     server = QLocalServer(app)  # 绑定到 app 自动销毁
     if not server.listen(app_id):
         QLocalServer.removeServer(app_id)
         server.listen(app_id)
     server.newConnection.connect(lambda: handle_new_connection(server))
 
-    # 5. 语言/图标设置
+    # 4. 语言/图标设置
     BmTools.set_win32_logo()
     BmTools.set_language()
     app.setQuitOnLastWindowClosed(False)
 
-    # 6. 后台清理上次残留目录
+    # 5. 后台清理上次残留目录
     import threading
     threading.Thread(target=BmTools.cleanup_pending_deletions, daemon=True).start()
 
-    # 7. 启动窗口
+    # 6. 启动窗口（≈1.9s 的应用模块导入在启动画面之后执行）
+    try:
+        from app.view.shell.app_shell import ApplicationShell
+    except Exception:
+        _fatal('应用模块导入失败：\n\n' + traceback.format_exc())
+    perf_trace.mark('boot:app-imports')
     global main_window
+    perf_trace.mark('boot:shell-init-start')
     main_window = ApplicationShell()
+    perf_trace.mark('boot:shell-init-done')
+    splash.close()
+    splash.deleteLater()
+    perf_trace.mark('boot:splash-close')
     main_window.launch()
     exit_code = app.exec()
     write_lifecycle_marker(f'正常退出 pid={os.getpid()} code={exit_code}')

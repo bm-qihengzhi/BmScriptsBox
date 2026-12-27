@@ -9,8 +9,9 @@ import webbrowser
 
 from PySide6.QtCore import Signal, QObject
 from xsideui import tr
+import perf_trace
 from app.utils import BmNotify, BmTools, BM_LOG
-from app.utils.pinyin_search import PinyinSearchIndex, HAS_PYPINYIN
+from app.utils.pinyin_search import PinyinSearchIndex
 
 
 class ScriptPresenter(QObject):
@@ -27,8 +28,6 @@ class ScriptPresenter(QObject):
         self._uninstall_workers = {}
         self._read_threads = set()
         self._search_index = PinyinSearchIndex()
-        if not HAS_PYPINYIN:
-            BM_LOG.warning("pypinyin 不可用，脚本卡片搜索仅支持原名匹配")
 
     def lazy_loading(self):
         self.load_banner()
@@ -60,6 +59,7 @@ class ScriptPresenter(QObject):
             return
 
     def _load_scripts(self):
+        perf_trace.mark_once('boot:scripts-thread-start')
         from app.works.script_work import ReadScriptsThread
         thread = ReadScriptsThread()
         thread.get_scripts_signal.connect(self._on_scripts_loaded)

@@ -4,7 +4,10 @@ Email: bmscriptsbox@163.com
 SPDX-License-Identifier: MIT
 SPDX-License-Identifier: LicenseRef-Commons-Clause
 """
-from PySide6.QtCore import QTimer
+import threading
+import time
+
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from app.data import ProjectGlobal
 from app.data.database import TaskDatabase
@@ -12,13 +15,19 @@ from app.works.work_scheduled import ScheduledWork
 from app.utils import BM_LOG
 
 
-class ScheduledPresenter:
+class ScheduledPresenter(QObject):
     """定时任务逻辑处理"""
 
+    REFRESH_TTL = 30.0
+    tasks_loaded = Signal(object)
+
     def __init__(self, view, scheduled_work=None):
+        super().__init__()
         self.scheduled_work = scheduled_work
         self.view = view
         self.tasks_data = []
+        self._last_refresh = 0.0
+        self.tasks_loaded.connect(self._on_tasks_loaded)
         if self.scheduled_work is None:
             QTimer.singleShot(100, self._init_scheduled_work)
 
@@ -33,9 +42,25 @@ class ScheduledPresenter:
             return
         self.scheduled_work.add_task(task_data)
 
-    def get_tasks(self):
-        """获取所有任务、并展示在列表中"""
-        tasks = TaskDatabase.get_all_tasks()
+    def get_tasks(self, force=True):
+        """后台读取所有任务并回到主线程展示；force=False 时 30 秒内不重复刷新"""
+        now = time.time()
+        if not force and (now - self._last_refresh) < self.REFRESH_TTL:
+            return
+        self._last_refresh = now
+
+        def _worker():
+            try:
+                tasks = TaskDatabase.get_all_tasks()
+            except Exception as exc:
+                BM_LOG.error(f"读取定时任务失败：{exc}")
+                return
+            self.tasks_loaded.emit(tasks)
+
+        threading.Thread(target=_worker, daemon=True,
+                         name='scheduled-load').start()
+
+    def _on_tasks_loaded(self, tasks):
         ProjectGlobal.Task = tasks
         self.view.update_tasks(tasks)
 

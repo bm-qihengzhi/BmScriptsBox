@@ -4,6 +4,7 @@ Email: bmscriptsbox@163.com
 SPDX-License-Identifier: MIT
 SPDX-License-Identifier: LicenseRef-Commons-Clause
 """
+import threading
 from typing import List
 
 from PySide6.QtCore import QObject, Signal
@@ -12,6 +13,7 @@ from xsideui import tr
 
 from .hotkey_model import HotkeyModel
 from ...data import ScriptEntity
+from app.utils import BM_LOG
 
 
 class HotkeyPresenter(QObject):
@@ -20,6 +22,7 @@ class HotkeyPresenter(QObject):
     scripts_loaded = Signal(list)
     notification = Signal(str, bool)
     open_hotkey_window = Signal(str, str, str)
+    _load_ready = Signal(object, object)
 
     def __init__(self):
         super().__init__()
@@ -27,12 +30,40 @@ class HotkeyPresenter(QObject):
         self._all_scripts: List[ScriptEntity] = []
         self._visible_scripts: List[ScriptEntity] = []
         self._last_keyword = ""
+        self._loading = False
+        self._load_ready.connect(self._on_load_ready)
 
     def load_scripts(self):
-        """加载脚本数据，并重新套用当前搜索词"""
-        scripts = self.model.load_scripts()
+        """后台读取脚本并过滤，完成后回到主线程更新列表"""
+        if self._loading:
+            return
+        self._loading = True
+        keyword = self._last_keyword
+
+        def _worker():
+            try:
+                scripts = self.model.load_scripts()
+                filtered = self.model.search_scripts(keyword, scripts)
+            except Exception as exc:
+                BM_LOG.error(f"加载快捷键脚本失败：{exc}")
+                self._load_ready.emit(None, None)
+                return
+            self._load_ready.emit(scripts, filtered)
+
+        threading.Thread(target=_worker, daemon=True,
+                         name='hotkey-load').start()
+
+    def _on_load_ready(self, scripts, filtered):
+        self._loading = False
+        if scripts is None:
+            return
         self._all_scripts = scripts
-        self._apply_filter(self._last_keyword, notify=False)
+        self._visible_scripts = filtered
+        if not filtered and self._last_keyword:
+            self.notification.emit(tr("No scripts found"), False)
+            self.scripts_loaded.emit([])
+            return
+        self.scripts_loaded.emit(filtered)
 
     def search_scripts(self, keyword: str):
         """搜索脚本（名称支持拼音，快捷键字段保持原匹配）"""

@@ -173,7 +173,7 @@ class SearchPanel(QWidget):
         self.tip_label.setFixedWidth(300)
         self._tips = [
             tr('Middle-click or Ctrl×2 to open'),
-            tr('Esc to hide the panel'),
+            tr('Esc or wake shortcut to hide / show'),
             tr('↑↓ Select · Enter Run'),
             tr('Tab: switch Search / Config'),
         ]
@@ -192,7 +192,7 @@ class SearchPanel(QWidget):
         self._tip_fade_in.setEndValue(1.0)
 
         self.cards_button = XPushButton(
-            tr('Config Center'),
+            tr('Config Panel'),
             icon=IconName.LIST,
             variant=XButtonVariant.TEXT,
             color=XColor.SECONDARY,

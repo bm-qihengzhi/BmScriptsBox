@@ -164,6 +164,62 @@ class ScriptDatabase:
             Script.update(hotkey_active=False).where(Script.id == script_id).execute()
 
     @staticmethod
+    def get_categories() -> List[str]:
+        """全部自定义分类：脚本已用分类 ∪ 用户创建但暂为空的分类"""
+        ensure_tables()
+        names = {
+            (s.category or '').strip()
+            for s in Script.select(Script.category)
+            if (s.category or '').strip()
+        }
+        try:
+            cfg = Config.get_or_create(id=1)[0]
+            extra = json.loads(cfg.script_categories or '[]')
+            names.update(str(n).strip() for n in extra if str(n).strip())
+        except (TypeError, ValueError):
+            pass
+        return sorted(names)
+
+    @staticmethod
+    @_retry_on_lock()
+    def add_category(name: str) -> bool:
+        """新建分类（允许暂为空分类）；已存在或非法返回 False"""
+        name = (name or '').strip()[:20]
+        if not name or name in ScriptDatabase.get_categories():
+            return False
+        cfg = Config.get_or_create(id=1)[0]
+        try:
+            extra = json.loads(cfg.script_categories or '[]')
+        except (TypeError, ValueError):
+            extra = []
+        extra.append(name)
+        cfg.script_categories = json.dumps(sorted(set(extra)), ensure_ascii=False)
+        cfg.save()
+        return True
+
+    @staticmethod
+    @_retry_on_lock()
+    def update_category(old: str, new: str) -> int:
+        """重命名或删除分类：批量迁移脚本并同步分类清单；new='' 表示移入未分类"""
+        ensure_tables()
+        count = (Script.update(category=new)
+                 .where(Script.category == (old or ''))
+                 .execute())
+        cfg = Config.get_or_create(id=1)[0]
+        try:
+            extra = json.loads(cfg.script_categories or '[]')
+        except (TypeError, ValueError):
+            extra = []
+        extra = [new if n == old else n for n in extra]
+        if new:
+            extra.append(new)
+        cfg.script_categories = json.dumps(
+            sorted({str(n).strip() for n in extra if str(n).strip()}),
+            ensure_ascii=False)
+        cfg.save()
+        return count
+
+    @staticmethod
     @_retry_on_lock()
     def update_run_stats(script_id: str):
         """更新运行次数和最后运行时间"""
@@ -239,10 +295,10 @@ class ScriptDatabase:
             'updated_at': datetime.now()
         }
 
-        # 3. 执行插入/更新（保留用户状态：pin / created_at / run_count / last_run_at 不覆盖）
+        # 3. 执行插入/更新（保留用户状态：category / pin / created_at / run_count / last_run_at 不覆盖）
         update_fields = {
             k: v for k, v in data.items()
-            if k not in ('pin', 'created_at', 'run_count', 'last_run_at')
+            if k not in ('category', 'pin', 'created_at', 'run_count', 'last_run_at')
         }
         return (Script.insert(data)
                 .on_conflict(conflict_target=[Script.id], update=update_fields)
@@ -310,6 +366,11 @@ class ConfigDatabase:
         # 解析快捷键列表
         if data.get('shortcut_key_rouse'):
             data['shortcut_key_rouse'] = json.loads(data['shortcut_key_rouse'])
+        if data.get('script_categories'):
+            try:
+                data['script_categories'] = json.loads(data['script_categories'])
+            except (TypeError, ValueError):
+                data['script_categories'] = []
         return data
 
     @staticmethod
@@ -317,8 +378,8 @@ class ConfigDatabase:
         """更新单个配置项"""
         ensure_tables()
         config = Config.get_or_create(id=1)[0]
-        if key == "shortcut_key_rouse" and isinstance(value, list):
-            value = json.dumps(value)
+        if key in ("shortcut_key_rouse", "script_categories") and isinstance(value, list):
+            value = json.dumps(value, ensure_ascii=False)
         setattr(config, key, value)
         config.save()
 

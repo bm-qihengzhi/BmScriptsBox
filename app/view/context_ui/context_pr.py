@@ -5,6 +5,7 @@ SPDX-License-Identifier: MIT
 SPDX-License-Identifier: LicenseRef-Commons-Clause
 """
 import ctypes
+import threading
 from pathlib import Path
 
 from PySide6.QtCore import QObject, Signal
@@ -25,6 +26,7 @@ class MenuPresenter(QObject):
     notification = Signal(str, str)
     show_context_menu = Signal(object, dict)
     action_completed = Signal(str, bool, str)
+    _init_ready = Signal(object, object)
 
     def __init__(self):
         super().__init__()
@@ -32,11 +34,31 @@ class MenuPresenter(QObject):
         self._current_data = []
         self._current_target = 'files'
         self._level_map = self.model.level_map
+        self._init_ready.connect(self._on_init_ready)
 
     def initialize(self):
-        """初始化"""
-        self.model.load_menu_data()
-        self.refresh_data()
+        """后台加载右键菜单数据，完成后回主线程刷新"""
+        target = self._current_target
+
+        def _worker():
+            try:
+                self.model.load_menu_data()
+                data = self.model.get_menu_data_by_target(target)
+            except Exception as exc:
+                BM_LOG.error(f"加载右键菜单数据失败：{exc}")
+                self._init_ready.emit(None, None)
+                return
+            self._init_ready.emit(data, self.model.level_map)
+
+        threading.Thread(target=_worker, daemon=True,
+                         name='context-init').start()
+
+    def _on_init_ready(self, data, level_map):
+        if data is None:
+            return
+        self._current_data = data
+        self._level_map = level_map
+        self.data_loaded.emit(data, level_map)
 
     def on_search_type_changed(self, index: int):
         """搜索类型改变"""

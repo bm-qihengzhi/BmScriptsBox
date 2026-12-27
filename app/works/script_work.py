@@ -102,6 +102,140 @@ class InstallLocalScriptWork(QThread):
 
 
 
+class ExportScriptsWork(QThread):
+    """批量导出所选脚本工作线程（统一脚本包格式，后台打包）"""
+
+    finished_signal = Signal(dict)
+
+    def __init__(self, entries, out_path, parent=None):
+        super().__init__(parent)
+        self.entries = entries
+        self.out_path = out_path
+
+    def run(self):
+        from app.servers.scripts.script_export import build_script_package
+        try:
+            manifest = build_script_package(self.entries, Path(self.out_path))
+            self.finished_signal.emit({
+                'state': True,
+                'market': len(manifest.get('market') or []),
+                'local': len(manifest.get('local') or []),
+                'path': str(self.out_path),
+            })
+        except Exception as exc:
+            BM_LOG.error(f"批量导出脚本失败: {exc}", exc_info=True)
+            self.finished_signal.emit({'state': False, 'msg': str(exc)})
+
+
+class ImportScriptPackageWork(QThread):
+    """导入统一脚本包：市场脚本按 UUID 重装，本地脚本按 zip 安装"""
+
+    progress_signal = Signal(dict)
+    install_log_signal = Signal(dict)
+    finished_signal = Signal(dict)
+    consent_signal = Signal(object)
+
+    def __init__(self, package_path, parent=None):
+        super().__init__(parent)
+        self.package_path = package_path
+
+    def run(self):
+        import tempfile
+        from app.servers.scripts.script_export import (
+            read_script_package, extract_package_members,
+        )
+
+        manifest = read_script_package(self.package_path)
+        if manifest is None:
+            self.finished_signal.emit(
+                {'state': False, 'msg': 'Not a script package'})
+            return
+        market = manifest.get('market') or []
+        local = manifest.get('local') or []
+        total = len(market) + len(local)
+        done = 0
+        installed = []
+        failed = []
+        pending = []
+        temp_dirs = []
+
+        def emit_progress(name):
+            self.progress_signal.emit(
+                {'current': done, 'total': total, 'name': name})
+
+        def _install_cloud(sid, url, branch):
+            # install_from_cloud 失败时吞异常、只发 finished_signal，
+            # 必须按信号状态判定，否则会把回滚误报成导入成功
+            state = {}
+            install = InstallScript(
+                consent_callback=lambda p: _bridge_consent(self, p))
+            install.progress_signal.connect(self.install_log_signal.emit)
+            install.finished_signal.connect(lambda data: state.update(data or {}))
+            install.install_from_cloud(script_id=sid, script_git_url=url,
+                                       branch=branch, notify=False)
+            if not state.get('status'):
+                raise RuntimeError(state.get('msg') or '安装失败')
+
+        try:
+            if market:
+                emit_progress('Resolving market scripts...')
+                from app.utils import backup_manager
+                report = backup_manager.sync_scripts_from_snapshot(
+                    market,
+                    installer=_install_cloud,
+                    install_missing=True,
+                    uninstall_extra=False,
+                    consent_callback=lambda p: _bridge_consent(self, p),
+                    progress=lambda action, sid, detail='': emit_progress(sid),
+                )
+                installed.extend(report.get('installed') or [])
+                pending.extend(report.get('pending') or [])
+                for err in report.get('errors') or []:
+                    failed.append({'name': err.get('script_id', ''),
+                                   'msg': err.get('error', '')})
+                done += len(market)
+
+            if local:
+                emit_progress('Installing local scripts...')
+                tmp = tempfile.TemporaryDirectory(prefix='bm_script_pkg_')
+                temp_dirs.append(tmp)
+                for entry, zip_path in extract_package_members(
+                        self.package_path, tmp.name):
+                    name = entry.get('name') or entry.get('id') or zip_path.name
+                    emit_progress(name)
+                    state = {}
+                    install = InstallScript(
+                        consent_callback=lambda p: _bridge_consent(self, p))
+                    install.progress_signal.connect(self.install_log_signal.emit)
+                    install.finished_signal.connect(
+                        lambda data: state.update(data or {}))
+                    try:
+                        install.install_from_local(str(zip_path))
+                        if state.get('status'):
+                            installed.append(name)
+                        else:
+                            failed.append({
+                                'name': name,
+                                'msg': state.get('msg') or '安装失败',
+                            })
+                    except Exception as exc:
+                        BM_LOG.error(f"导入本地脚本失败 {name}: {exc}",
+                                     exc_info=True)
+                        failed.append({'name': name, 'msg': str(exc)})
+                    done += 1
+        finally:
+            for tmp in temp_dirs:
+                try:
+                    tmp.cleanup()
+                except Exception:
+                    pass
+        self.finished_signal.emit({
+            'state': not failed and not pending,
+            'installed': installed, 'failed': failed, 'pending': pending,
+            'total': total,
+        })
+
+
 class InstallGitScriptWork(QThread):
     """
     安装仓库脚本工作线程

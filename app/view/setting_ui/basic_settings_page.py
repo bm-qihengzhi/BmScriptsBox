@@ -25,9 +25,10 @@ from .setting_pr import CleanResourceThread, ScanResourceThread
 class BasicSettingsPage(QWidget):
     language_changed = Signal()
 
-    def __init__(self, presenter, parent=None):
+    def __init__(self, presenter, parent=None, has_script_update=True):
         super().__init__(parent)
         self.presenter = presenter
+        self._has_script_update = has_script_update
         self._loading = None
         self._scan_thread = None
         self._clean_thread = None
@@ -86,6 +87,7 @@ class BasicSettingsPage(QWidget):
         data_tab, data_layout = self._make_scroll_tab()
         self.settings_tabs.addTab(basic_tab, tr('Basic Config'))
         self.settings_tabs.addTab(data_tab, tr('Data Management'))
+        self._data_layout = data_layout
         layout.addWidget(self.settings_tabs, 0)
 
         frame_layout = basic_layout
@@ -138,6 +140,21 @@ class BasicSettingsPage(QWidget):
         self.start_tray_switch.setObjectName('start_to_tray')
         self.basic_setting_card.addWidget(
             self.start_tray_switch, group_index=start_tray_group.index,
+            stretch=0)
+
+        default_panel_group = self.basic_setting_card.add_group()
+        default_panel_label_row, _ = self._make_label_with_help(
+            tr('Default Panel on Startup'),
+            tr('Applies on startup and when waking the panel via hotkey, '
+               'double-click or tray click. "Start Minimized to Tray" takes priority on startup.'))
+        self.basic_setting_card.addWidget(
+            default_panel_label_row, group_index=default_panel_group.index,
+            stretch=1)
+        self.default_panel_combo = XComboBox(size=XSize.SMALL)
+        self.default_panel_combo.addItems([tr('Search Panel'), tr('Config Panel')])
+        self.default_panel_combo.setMinimumWidth(100)
+        self.basic_setting_card.addWidget(
+            self.default_panel_combo, group_index=default_panel_group.index,
             stretch=0)
 
         hotkey_group = self.basic_setting_card.add_group()
@@ -197,18 +214,20 @@ class BasicSettingsPage(QWidget):
         self.basic_setting_card.addWidget(
             port_controls, group_index=port_group.index, stretch=0)
 
-        auto_update_group = self.basic_setting_card.add_group()
-        auto_update_label_row, self.auto_update_help_btn = self._make_label_with_help(
-            tr('Auto Update Scripts'),
-            tr('Silently update market scripts when a new version is available; update prompts are hidden.\nRunning scripts are skipped and local scripts are never updated.'))
-        self.basic_setting_card.addWidget(
-            auto_update_label_row, group_index=auto_update_group.index,
-            stretch=1)
-        self.script_auto_update_switch = XSwitch(size=XSize.SMALL, text_on='', text_off='')
-        self.script_auto_update_switch.setObjectName('script_auto_update')
-        self.basic_setting_card.addWidget(
-            self.script_auto_update_switch, group_index=auto_update_group.index,
-            stretch=0)
+        if self._has_script_update:
+            auto_update_group = self.basic_setting_card.add_group()
+            auto_update_label_row, self.auto_update_help_btn = self._make_label_with_help(
+                tr('Auto Update Scripts'),
+                tr('Silently update market scripts when a new version is available; update prompts are hidden.\nRunning scripts are skipped and local scripts are never updated.'))
+            self.basic_setting_card.addWidget(
+                auto_update_label_row, group_index=auto_update_group.index,
+                stretch=1)
+            self.script_auto_update_switch = XSwitch(
+                size=XSize.SMALL, text_on='', text_off='')
+            self.script_auto_update_switch.setObjectName('script_auto_update')
+            self.basic_setting_card.addWidget(
+                self.script_auto_update_switch,
+                group_index=auto_update_group.index, stretch=0)
 
         proxy_group = self.basic_setting_card.add_group()
         proxy_label_row, self.proxy_help_btn = self._make_label_with_help(
@@ -222,9 +241,107 @@ class BasicSettingsPage(QWidget):
         self.basic_setting_card.addWidget(
             self.proxy_btn, group_index=proxy_group.index, stretch=0)
 
+        debug_group = self.basic_setting_card.add_group()
+        debug_label_row, self.debug_help_btn = self._make_label_with_help(
+            tr('Debug Mode'),
+            tr('Record INFO-level logs for troubleshooting, including routine '
+               'operations, network requests and download progress. When off, '
+               'only warnings and errors are recorded.'))
+        self.basic_setting_card.addWidget(
+            debug_label_row, group_index=debug_group.index, stretch=1)
+        self.debug_mode_switch = XSwitch(size=XSize.SMALL, text_on='',
+                                         text_off='')
+        self.debug_mode_switch.setObjectName('debug_mode')
+        self.basic_setting_card.addWidget(
+            self.debug_mode_switch, group_index=debug_group.index, stretch=0)
 
         basic_layout.addStretch(1)
 
+
+    def _connect_signals(self):
+        presenter = self.presenter
+        self.middle_click_switch.clicked.connect(
+            partial(presenter.update_setting, name='mouse_middle'))
+        self.start_tray_switch.clicked.connect(
+            partial(presenter.update_setting, name='start_to_tray'))
+        self.start_tray_switch.clicked.connect(self._sync_default_panel_enabled)
+        self.default_panel_combo.currentIndexChanged.connect(
+            self._on_default_panel_changed)
+        self.auto_start_switch.clicked.connect(presenter.add_to_startup)
+        if getattr(self, 'script_auto_update_switch', None) is not None:
+            self.script_auto_update_switch.clicked.connect(
+                partial(presenter.update_setting, name='script_auto_update'))
+        self.hotkey_combo.currentIndexChanged.connect(presenter.update_hotkey)
+        self.wake_record_btn.clicked.connect(self._record_wake_hotkey)
+        self.wake_clear_btn.clicked.connect(self._clear_wake_hotkey)
+        self.http_port_btn.clicked.connect(self._apply_http_port)
+        self.debug_mode_switch.clicked.connect(self._on_debug_mode_clicked)
+        self.proxy_btn.clicked.connect(self._open_proxy_win)
+        self.language_combo.currentIndexChanged.connect(
+            presenter.update_language)
+        self.language_combo.currentIndexChanged.connect(
+            lambda _: self.language_changed.emit())
+        self.theme_combo.currentIndexChanged.connect(presenter.update_theme)
+        self.settings_tabs.currentChanged.connect(self._on_tab_changed)
+
+    def update_setting(self, config):
+        config = config or {}
+        self.middle_click_switch.setChecked(bool(config.get('mouse_middle')))
+        self.start_tray_switch.setChecked(bool(config.get('start_to_tray')))
+        self.auto_start_switch.setChecked(bool(config.get('follow_start')))
+        if 'debug_mode' in config:
+            debug_mode = bool(config['debug_mode'])
+            self.debug_mode_switch.setChecked(debug_mode)
+            from app.utils.log_manager import async_logger_manager
+            async_logger_manager.set_debug_mode(debug_mode)
+        self.default_panel_combo.blockSignals(True)
+        self.default_panel_combo.setCurrentIndex(
+            1 if config.get('default_panel') == 'config' else 0)
+        self.default_panel_combo.blockSignals(False)
+        self._sync_default_panel_enabled()
+        if getattr(self, 'script_auto_update_switch', None) is not None:
+            self.script_auto_update_switch.setChecked(
+                bool(config.get('script_auto_update', True)))
+        self._last_config = dict(config)
+        if getattr(self, '_data_built', False):
+            self._apply_data_settings(config)
+
+        self.hotkey_combo.blockSignals(True)
+        hotkey = config.get('shortcut_key_rouse') or ['ctrl']
+        self.hotkey_combo.setCurrentText(hotkey[0])
+        self.hotkey_combo.blockSignals(False)
+
+        self._set_wake_hotkey_display(config.get('shortcut_key_wake') or '')
+
+        self.http_port_spin.blockSignals(True)
+        self.http_port_spin.setValue(9527)
+        self.http_port_spin.blockSignals(False)
+
+        self.language_combo.blockSignals(True)
+        self.language_combo.setCurrentIndex(
+            0 if ProjectGlobal.LANGUAGE == 'zh_CN' else 1)
+        self.language_combo.blockSignals(False)
+
+        self.theme_combo.blockSignals(True)
+        self.theme_combo.setCurrentIndex(
+            0 if theme_manager.theme_name == 'light' else 1)
+        self.theme_combo.blockSignals(False)
+
+    def _on_tab_changed(self, index):
+        if index == 1:
+            self._ensure_data_tab()
+
+    def _ensure_data_tab(self):
+        if getattr(self, '_data_built', False):
+            return
+        self._build_data_tab(getattr(self, '_last_config', None))
+
+    def _build_data_tab(self, config=None):
+        """延迟构建「数据管理」标签页内容（首次切到该页时才创建）"""
+        if getattr(self, '_data_built', False):
+            return
+        self._data_built = True
+        data_layout = self._data_layout
         self.data_setting_card = XGroupCard(title=tr('Data Backup'))
         data_layout.addWidget(self.data_setting_card)
 
@@ -301,12 +418,17 @@ class BasicSettingsPage(QWidget):
         self.data_setting_card.addWidget(
             XLabel(tr('Log Management')), group_index=log_group.index,
             stretch=1)
+        self.session_log_btn = XPushButton(
+            text=tr('Session Log'), size=XSize.SMALL, color=XColor.PRIMARY,
+            variant=XButtonVariant.FILLED, icon=IconName.LOG)
         self.check_log_btn = XPushButton(
-            text=tr('View'), size='small', color='primary',
+            text=tr('Full Log'), size='small', color='primary',
             variant=XButtonVariant.FILLED, icon=IconName.LOG)
         self.clear_log_btn = XPushButton(
             text=tr('Clear'), size='small', color='danger',
             variant=XButtonVariant.FILLED, icon=IconName.CLEAR)
+        self.data_setting_card.addWidget(
+            self.session_log_btn, group_index=log_group.index, stretch=0)
         self.data_setting_card.addWidget(
             self.check_log_btn, group_index=log_group.index, stretch=0)
         self.data_setting_card.addWidget(
@@ -348,20 +470,12 @@ class BasicSettingsPage(QWidget):
         self.data_setting_card.addWidget(
             self.cache_lineedit, group_index=cache_path_group.index, stretch=0)
         data_layout.addStretch(1)
+        self._connect_data_signals()
+        self._apply_data_settings(config or {})
 
-    def _connect_signals(self):
+    def _connect_data_signals(self):
         presenter = self.presenter
-        self.middle_click_switch.clicked.connect(
-            partial(presenter.update_setting, name='mouse_middle'))
-        self.start_tray_switch.clicked.connect(
-            partial(presenter.update_setting, name='start_to_tray'))
-        self.auto_start_switch.clicked.connect(presenter.add_to_startup)
-        self.script_auto_update_switch.clicked.connect(
-            partial(presenter.update_setting, name='script_auto_update'))
-        self.hotkey_combo.currentIndexChanged.connect(presenter.update_hotkey)
-        self.wake_record_btn.clicked.connect(self._record_wake_hotkey)
-        self.wake_clear_btn.clicked.connect(self._clear_wake_hotkey)
-        self.http_port_btn.clicked.connect(self._apply_http_port)
+        self.session_log_btn.clicked.connect(presenter.open_session_log)
         self.check_log_btn.clicked.connect(presenter.check_log)
         self.clear_log_btn.clicked.connect(presenter.clear_log)
         self.auto_backup_switch.clicked.connect(self._on_auto_backup_switch_clicked)
@@ -370,20 +484,9 @@ class BasicSettingsPage(QWidget):
         self.restore_backup_btn.clicked.connect(self._restore_backup)
         self.check_db_btn.clicked.connect(self._check_database)
         self.clean_cache_btn.clicked.connect(self._start_clean_resources)
-        self.proxy_btn.clicked.connect(self._open_proxy_win)
-        self.language_combo.currentIndexChanged.connect(
-            presenter.update_language)
-        self.language_combo.currentIndexChanged.connect(
-            lambda _: self.language_changed.emit())
-        self.theme_combo.currentIndexChanged.connect(presenter.update_theme)
 
-    def update_setting(self, config):
+    def _apply_data_settings(self, config):
         config = config or {}
-        self.middle_click_switch.setChecked(bool(config.get('mouse_middle')))
-        self.start_tray_switch.setChecked(bool(config.get('start_to_tray')))
-        self.auto_start_switch.setChecked(bool(config.get('follow_start')))
-        self.script_auto_update_switch.setChecked(
-            bool(config.get('script_auto_update', True)))
         self.auto_backup_switch.setChecked(bool(config.get('auto_backup_enabled', True)))
         backup_dir = str(config.get('auto_backup_dir') or '').strip()
         if not backup_dir:
@@ -391,26 +494,18 @@ class BasicSettingsPage(QWidget):
         self._auto_backup_dir = backup_dir
         self._update_auto_backup_dir_display()
 
-        self.hotkey_combo.blockSignals(True)
-        hotkey = config.get('shortcut_key_rouse') or ['ctrl']
-        self.hotkey_combo.setCurrentText(hotkey[0])
-        self.hotkey_combo.blockSignals(False)
+    def _on_debug_mode_clicked(self, checked: bool):
+        from app.utils.log_manager import async_logger_manager
+        async_logger_manager.set_debug_mode(bool(checked))
+        self.presenter.update_setting(bool(checked), name='debug_mode')
 
-        self._set_wake_hotkey_display(config.get('shortcut_key_wake') or '')
+    def _on_default_panel_changed(self, index):
+        self.presenter.update_setting(
+            'config' if index == 1 else 'search', name='default_panel')
 
-        self.http_port_spin.blockSignals(True)
-        self.http_port_spin.setValue(9527)
-        self.http_port_spin.blockSignals(False)
-
-        self.language_combo.blockSignals(True)
-        self.language_combo.setCurrentIndex(
-            0 if ProjectGlobal.LANGUAGE == 'zh_CN' else 1)
-        self.language_combo.blockSignals(False)
-
-        self.theme_combo.blockSignals(True)
-        self.theme_combo.setCurrentIndex(
-            0 if theme_manager.theme_name == 'light' else 1)
-        self.theme_combo.blockSignals(False)
+    def _sync_default_panel_enabled(self, _checked=False):
+        self.default_panel_combo.setEnabled(
+            not self.start_tray_switch.isChecked())
 
     def _set_wake_hotkey_display(self, hotkey_key: str):
         self._wake_hotkey = str(hotkey_key or '')

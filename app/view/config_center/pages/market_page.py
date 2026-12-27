@@ -13,12 +13,5 @@ class MarketPage(MarketWidget):
     def __init__(self, market_catalog=None, parent=None):
         super().__init__(parent=parent, market_catalog=market_catalog)
 
-    def showEvent(self, event):
-        super().showEvent(event)
-        self.refresh()
-
     def shutdown(self):
-        presenter = getattr(self, "presenter", None)
-        stop = getattr(presenter, "shutdown", None)
-        if callable(stop):
-            stop()
+        super().shutdown()

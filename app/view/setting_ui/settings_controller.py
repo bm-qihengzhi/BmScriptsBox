@@ -9,43 +9,18 @@ SPDX-License-Identifier: LicenseRef-Commons-Clause
 from PySide6.QtCore import QObject, Signal
 
 from app.utils import BM_LOG
-from app.view.config_center.nav_spec import NavId
+from app.view.config_center.nav_spec import (
+    HAS_PUBLISH, HAS_SCRIPT_UPDATE, HAS_USER, HAS_WECHAT_PUSH, NavId,
+)
 
 from .basic_settings_page import BasicSettingsPage
 from .setting_pr import SettingPresenter
-
-try:
-    from .push_win_set import PushWidget
-    HAS_WECHAT_PUSH = True
-except Exception:
-    HAS_WECHAT_PUSH = False
-    PushWidget = None
-
-try:
-    from app.cloud.view.update_win import ScriptsUpdateWidget
-    HAS_SCRIPT_UPDATE = True
-except ImportError:
-    HAS_SCRIPT_UPDATE = False
-    ScriptsUpdateWidget = None
-
-try:
-    from app.cloud.view.user_win import UserWidget
-    HAS_USER = True
-except ImportError:
-    HAS_USER = False
-    UserWidget = None
-
-try:
-    from app.cloud.view.publish_win import PublishWidget
-    HAS_PUBLISH = True
-except ImportError:
-    HAS_PUBLISH = False
-    PublishWidget = None
 
 
 class SettingsController(QObject):
     login_badge = Signal(bool)
     script_updates_changed = Signal(int)
+    check_updates_requested = Signal()
     install_finished = Signal(dict)
     language_changed = Signal()
     restart_requested = Signal()
@@ -54,12 +29,10 @@ class SettingsController(QObject):
         super().__init__(parent)
         self._pages = {}
         self._presenter = SettingPresenter(self)
-        self.basic_page = BasicSettingsPage(self._presenter)
+        self.basic_page = BasicSettingsPage(
+            self._presenter, has_script_update=HAS_SCRIPT_UPDATE)
         self.basic_page.language_changed.connect(self.language_changed.emit)
         self._pages[NavId.SYS_BASIC] = self.basic_page
-
-        if HAS_USER:
-            self.page(NavId.SYS_ACCOUNT)
 
     @property
     def hotkey_combo(self):
@@ -94,16 +67,22 @@ class SettingsController(QObject):
     def _create_page(self, nav_id):
         try:
             if nav_id == NavId.SCRIPTS_UPDATE and HAS_SCRIPT_UPDATE:
+                from app.cloud.view.update_win import ScriptsUpdateWidget
                 page = ScriptsUpdateWidget()
                 page.updates_changed.connect(self.script_updates_changed.emit)
+                page.check_updates_requested.connect(
+                    self.check_updates_requested.emit)
                 return page
             if nav_id == NavId.SYS_PUSH and HAS_WECHAT_PUSH:
+                from .push_win_set import PushWidget
                 return PushWidget()
             if nav_id == NavId.SYS_ACCOUNT and HAS_USER:
+                from app.cloud.view.user_win import UserWidget
                 page = UserWidget()
                 page.LoginBadge.connect(self.login_badge.emit)
                 return page
             if nav_id == NavId.SCRIPTS_PUBLISH and HAS_PUBLISH:
+                from app.cloud.view.publish_win import PublishWidget
                 return PublishWidget()
             if nav_id == NavId.SYS_ABOUT:
                 from .about_win import AboutWidget

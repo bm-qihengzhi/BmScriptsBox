@@ -404,9 +404,9 @@
         <translation type="unfinished">不忙盒子</translation>
     </message>
     <message>
-        <location filename="view/setting_ui/setting_win_disp.py" line="180"/>
-        <source>View</source>
-        <translation type="unfinished">查看</translation>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Full Log</source>
+        <translation>完整日志</translation>
     </message>
     <message>
         <location filename="view/index_ui/index_win_disp.py" line="175"/>
@@ -2567,8 +2567,8 @@
         <translation>鼠标中键或双击 Ctrl 呼出面板</translation>
     </message>
     <message>
-        <source>Esc to hide the panel</source>
-        <translation>Esc 隐藏面板</translation>
+        <source>Esc or wake shortcut to hide / show</source>
+        <translation>按 Esc 或呼出快捷键隐藏/显示面板</translation>
     </message>
     <message>
         <location filename="view/shell/tray_menu.py"/>
@@ -3139,6 +3139,322 @@ Running scripts are skipped and local scripts are never updated.</source>
         <location filename="view/shell/config_window.py"/>
         <source>Back to Search</source>
         <translation>返回搜索</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_card.py"/>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Uncategorized</source>
+        <translation>未分类</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_card.py"/>
+        <source>Category</source>
+        <translation>分类</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_card.py"/>
+        <source>New Category</source>
+        <translation>新建分类</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_card.py"/>
+        <source>Category name:</source>
+        <translation>分类名称：</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>All Categories</source>
+        <translation>全部分类</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_card.py"/>
+        <source>Manage Categories</source>
+        <translation>管理分类</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_card.py"/>
+        <source>No categories</source>
+        <translation>暂无分类</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_card.py"/>
+        <source>Rename</source>
+        <translation>重命名</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_card.py"/>
+        <source>Rename Category</source>
+        <translation>重命名分类</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_card.py"/>
+        <source>Delete Category</source>
+        <translation>删除分类</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_card.py"/>
+        <source>Category "%1" already exists</source>
+        <translation>分类“%1”已存在</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_card.py"/>
+        <source>Delete category "%1"? Scripts in it will be moved to Uncategorized.</source>
+        <translation>删除分类“%1”？该分类下的脚本将移入“未分类”。</translation>
+    </message>
+    <message>
+        <location filename="cloud/view/update_win.py"/>
+        <source>Check for Updates</source>
+        <translation>检查更新</translation>
+    </message>
+    <message>
+        <location filename="cloud/view/update_win.py"/>
+        <source>Checking for updates...</source>
+        <translation>正在检查更新...</translation>
+    </message>
+    <message>
+        <location filename="cloud/view/update_win.py"/>
+        <source>Apply Updates</source>
+        <translation>执行更新</translation>
+    </message>
+    <message>
+        <location filename="view/shell/config_window.py"/>
+        <source>BmScriptsBox Config Panel</source>
+        <translation>不忙盒子-配置面板</translation>
+    </message>
+    <message>
+        <location filename="view/palette_ui/search_panel.py"/>
+        <source>Config Panel</source>
+        <translation>配置面板</translation>
+    </message>
+    <message>
+        <location filename="view/shell/tray_menu.py"/>
+        <source>Check for App Updates</source>
+        <translation>检查软件更新</translation>
+    </message>
+    <message>
+        <location filename="view/shell/tray_menu.py"/>
+        <source>Check for Script Updates</source>
+        <translation>检查脚本更新</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Batch Edit</source>
+        <translation>批量编辑</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Select All</source>
+        <translation>全选</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Deselect All</source>
+        <translation>取消全选</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Move to Category</source>
+        <translation>移动到分类</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Uncategorize</source>
+        <translation>取消分类</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Batch Uninstall</source>
+        <translation>批量卸载</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Done</source>
+        <translation>完成</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>%1 selected</source>
+        <translation>已选 %1 项</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Uninstall %1 scripts?</source>
+        <translation>确定卸载 %1 个脚本？</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>%1 more...</source>
+        <translation>还有 %1 个...</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>No scripts to uninstall</source>
+        <translation>没有可卸载的脚本</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Batch uninstall complete: %1 succeeded, %2 failed</source>
+        <translation>批量卸载完成：成功 %1 个，失败 %2 个</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>%1 running scripts were skipped</source>
+        <translation>已跳过 %1 个运行中的脚本</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Batch edit failed</source>
+        <translation>批量编辑失败</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Moved %1 scripts to "%2"</source>
+        <translation>已将 %1 个脚本移动到“%2”</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Removed %1 scripts from their categories</source>
+        <translation>已将 %1 个脚本移出分类</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Pinned %1 scripts</source>
+        <translation>已置顶 %1 个脚本</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Unpinned %1 scripts</source>
+        <translation>已取消置顶 %1 个脚本</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Export Selected</source>
+        <translation>导出所选</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_inst.py"/>
+        <source>Import Script Package</source>
+        <translation>导入脚本包</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_inst.py"/>
+        <source>Select a script package (.zip)</source>
+        <translation>选择脚本包（.zip）</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_inst.py"/>
+        <source>Import</source>
+        <translation>导入</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_inst.py"/>
+        <source>Only script packages exported via "Export Selected" are supported here.</source>
+        <translation>此处仅支持导入通过「导出所选」生成的脚本包。</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Exported %1 scripts (market %2, local %3)</source>
+        <translation>已导出 %1 个脚本（市场 %2、本地 %3）</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Personal settings and script data are not included</source>
+        <translation>不含个人设置与脚本数据</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Export failed: %1</source>
+        <translation>导出失败：%1</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Imported %1 scripts</source>
+        <translation>已导入 %1 个脚本</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_disp.py"/>
+        <source>Import failed: %1</source>
+        <translation>导入失败：%1</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_inst.py"/>
+        <source>Importing script package...</source>
+        <translation>正在导入脚本包...</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_inst.py"/>
+        <source>Importing %1/%2: %3</source>
+        <translation>正在导入 %1/%2：%3</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_inst.py"/>
+        <source>Import failed: %1 - %2</source>
+        <translation>导入失败：%1 - %2</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/script_win_inst.py"/>
+        <source>Pending: %1 - %2</source>
+        <translation>待安装：%1 - %2</translation>
+    </message>
+    <message>
+        <location filename="app/works/script_work.py"/>
+        <source>Resolving market scripts...</source>
+        <translation>正在解析市场脚本...</translation>
+    </message>
+    <message>
+        <location filename="app/works/script_work.py"/>
+        <source>Installing local scripts...</source>
+        <translation>正在安装本地脚本...</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Default Panel on Startup</source>
+        <translation>启动时默认面板</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Search Panel</source>
+        <translation>搜索面板</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Applies on startup and when waking the panel via hotkey, double-click or tray click. "Start Minimized to Tray" takes priority on startup.</source>
+        <translation>影响启动与快捷键、双击、托盘呼出时默认打开的面板；开启「启动到托盘」时启动时隐藏窗口，呼出仍按此处选择打开。</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Debug Mode</source>
+        <translation>调试模式</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Record INFO-level logs for troubleshooting, including routine operations, network requests and download progress. When off, only warnings and errors are recorded.</source>
+        <translation>开启后记录 INFO 及以上的常规日志（含操作、网络请求、下载进度等），便于排查问题；关闭时仅记录警告和错误。</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Session Log</source>
+        <translation>本次日志</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/setting_pr.py"/>
+        <source>Failed to open session log</source>
+        <translation>打开本次日志失败</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/setting_pr.py"/>
+        <source>Switching theme requires restarting the app and will stop running scripts. Continue?</source>
+        <translation>切换主题需要重启软件，正在运行的脚本将被停止。是否继续？</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/setting_pr.py"/>
+        <source>Failed to save theme setting</source>
+        <translation>保存主题设置失败</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/setting_pr.py"/>
+        <source>Switching theme requires restarting the app. Continue?</source>
+        <translation>切换主题需要重启软件，是否继续？</translation>
     </message>
 </context>
 </TS>

@@ -19,6 +19,7 @@ class ScriptEntity(BaseModel):
     version: str = "0.1.0"
     desc: str = ""
     badge: str = ""
+    category: str = ""
     pin: bool = False
 
     # --- 2. 运行环境 ---

@@ -38,6 +38,7 @@ PORTABLE_CONFIG_FIELDS = (
     'mouse_middle', 'shortcut_key_rouse', 'shortcut_key_wake',
     'desktop_inform', 'start_to_tray', 'default_panel', 'http_port',
     'auto_backup_enabled', 'auto_backup_dir', 'script_auto_update',
+    'script_categories', 'debug_mode',
 )
 PORTABLE_CONFIGS_JSON_KEYS = ('LANGUAGE', 'PROXIES')
 
@@ -195,6 +196,23 @@ def export_backup(path, include_script_data: bool = True) -> dict:
                         json.dumps(snapshot['manifest'], ensure_ascii=False, indent=2))
             zf.writestr('config.json',
                         json.dumps(snapshot['config'], ensure_ascii=False, indent=2))
+            local_packages = 0
+            root = Path(BmTools.get_root_path())
+            from app.servers.scripts.script_export import build_single_script_zip
+            for script in snapshot['config']['scripts']:
+                if not _is_local_badge(script.get('badge')):
+                    continue
+                sid = str(script.get('id') or '')
+                script_dir = root / 'BmScripts' / sid
+                if (not script_dir.is_dir()
+                        or not (script_dir / 'bm-scripts-box-rc.toml').is_file()):
+                    continue
+                with tempfile.TemporaryDirectory(prefix='bm_bak_pkg_') as tmp:
+                    inner = build_single_script_zip(
+                        script_dir, Path(tmp) / f'{sid}.zip')
+                    zf.writestr(f'script_packages/{sid}.zip',
+                                inner.read_bytes())
+                local_packages += 1
             if include_script_data and script_data_root.is_dir():
                 for file_path in sorted(script_data_root.rglob('*')):
                     if not file_path.is_file():
@@ -215,6 +233,7 @@ def export_backup(path, include_script_data: bool = True) -> dict:
         'scripts': len(snapshot['config']['scripts']),
         'tasks': len(snapshot['config']['scheduled_tasks']),
         'script_data_files': data_count,
+        'local_packages': local_packages,
     }
 
 
@@ -562,6 +581,12 @@ def _restore_db(config: dict):
                 if not isinstance(value, list):
                     value = [str(value)] if value else []
                 value = json.dumps([str(x) for x in value])
+            elif key == 'script_categories':
+                if not isinstance(value, list):
+                    value = []
+                value = json.dumps(
+                    sorted({str(x).strip()[:20] for x in value if str(x).strip()}),
+                    ensure_ascii=False)
             setattr(config_row, key, value)
         config_row.save()
 
@@ -749,6 +774,36 @@ def _restore_script_data(zf: zipfile.ZipFile, root: Path) -> int:
     return count
 
 
+def _install_local_packages(zf, progress=None, consent_callback=None) -> dict:
+    """从备份 zip 的 script_packages/ 安装本地脚本（逐条走本地安装流程）"""
+    names = sorted(n for n in zf.namelist()
+                   if n.startswith('script_packages/') and n.endswith('.zip'))
+    report = {'installed': [], 'failed': []}
+    if not names:
+        return report
+    from app.servers.scripts import InstallScript
+
+    with tempfile.TemporaryDirectory(prefix='bm_bak_local_') as tmp:
+        tmp_dir = Path(tmp)
+        for name in names:
+            sid = Path(name).stem
+            if progress:
+                try:
+                    progress('install_local', sid, name)
+                except Exception:
+                    pass
+            target = tmp_dir / Path(name).name
+            target.write_bytes(zf.read(name))
+            try:
+                InstallScript(consent_callback=consent_callback).install_from_local(
+                    str(target))
+                report['installed'].append(sid)
+            except Exception as exc:
+                BM_LOG.warning(f"恢复本地脚本包失败 {sid}: {exc}")
+                report['failed'].append({'script_id': sid, 'error': str(exc)})
+    return report
+
+
 def restore_backup(path, auto_backup: bool = True,
                    restore_script_data: bool = True,
                    sync_scripts: bool = True,
@@ -768,8 +823,9 @@ def restore_backup(path, auto_backup: bool = True,
             - True（默认）：对比快照中的云端脚本 ID 与本机已安装市场脚本，
               缺失的通过社区接口解析仓库地址后走正常安装流程自动安装；
               本机多出的市场脚本走正常卸载流程清理（保留 data_dir）；
-              本地脚本（badge='本地'）不参与安装/卸载对比，始终保留。
-              无法解析来源或离线时记为 pending，不中断恢复。
+              本地脚本（badge='本地'）不参与卸载对比；备份内 script_packages/
+              中的本地脚本包会逐条重新安装，无法解析来源或离线时记为 pending，
+              不中断恢复。
             - False：不自动安装/卸载脚本，只把快照元数据应用到本机已有脚本；
               快照里缺失的市场脚本记为 pending，本机多出的市场脚本保留。
             不论是 True 还是 False，本机本地脚本的数据库记录都不会被删除；
@@ -825,6 +881,9 @@ def restore_backup(path, auto_backup: bool = True,
             uninstall_extra=bool(sync_scripts),
             consent_callback=consent_callback,
         )
+        local_report = (_install_local_packages(
+            zf, progress=progress, consent_callback=consent_callback)
+            if sync_scripts else {'installed': [], 'failed': []})
 
         _restore_db(config)
         valid_script_ids = {str(row.id) for row in Script.select()}
@@ -838,6 +897,7 @@ def restore_backup(path, auto_backup: bool = True,
         'tasks': summary['tasks'],
         'script_data_files': restored_files,
         'sync': sync_report,
+        'local_packages': local_report,
     }
 
 

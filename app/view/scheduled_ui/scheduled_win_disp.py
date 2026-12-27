@@ -385,7 +385,7 @@ class ScheduledWidget(QWidget):
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.presenter.get_tasks()
+        self.presenter.get_tasks(force=False)
 
 
 
