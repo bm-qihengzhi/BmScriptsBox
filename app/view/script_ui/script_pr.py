@@ -11,6 +11,7 @@ from PySide6.QtCore import Signal, QObject
 from xsideui import tr
 import perf_trace
 from app.utils import BmNotify, BmTools, BM_LOG
+from app.utils.thread_utils import stop_qthread
 from app.utils.pinyin_search import PinyinSearchIndex
 
 
@@ -93,11 +94,15 @@ class ScriptPresenter(QObject):
         self._load_scripts()
 
     def shutdown(self):
-        """退出前等待在读库线程结束，避免 QThread 在运行中被销毁"""
-        for thread in list(self._read_threads):
-            if thread.isRunning():
-                thread.wait(2000)
+        """退出前停止并等待所有工作线程，避免 QThread 在运行中被销毁"""
+        threads = (list(self._read_threads)
+                   + list(self._execute_workers.values())
+                   + list(self._uninstall_workers.values()))
         self._read_threads.clear()
+        self._execute_workers.clear()
+        self._uninstall_workers.clear()
+        for thread in threads:
+            stop_qthread(thread)
 
     def _on_uninstall_script(self, data):
         if data.get('state'):

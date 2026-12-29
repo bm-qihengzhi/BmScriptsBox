@@ -32,4 +32,4 @@ class ScriptsPage(ScriptsWidget):
         self.presenter.refresh_scripts()
 
     def shutdown(self):
-        self.cancel_preload()
+        super().shutdown()

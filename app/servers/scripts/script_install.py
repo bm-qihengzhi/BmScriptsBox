@@ -47,8 +47,9 @@ class InstallScript(QObject):
 
     INSTALL_MARKER = '.bm-installed.json'  # 安装成功标记（残留判定与旧版本识别用）
 
-    def __init__(self, consent_callback=None):
+    def __init__(self, consent_callback=None, sync_hotkeys=True):
         super().__init__()
+        self._sync_hotkeys = sync_hotkeys
         # 预初始化管理器，信号只在构造时连接一次（避免每次部署重复连接/重复发射）
         self.py_deploy = PyEnvManager()
         self.node_deploy = NodeEnvManager()
@@ -698,11 +699,12 @@ class InstallScript(QObject):
         _mark("db_entry")
 
         # 1.5 同步全局快捷键（安装/重装后刷新，失败不中断安装）
-        try:
-            from app.servers.monitor import get_hotkey_manager
-            get_hotkey_manager().reload_hotkeys()
-        except Exception as e:
-            BM_LOG.warning(f"安装后同步快捷键失败: {e}")
+        if getattr(self, '_sync_hotkeys', True):
+            try:
+                from app.servers.monitor import get_hotkey_manager
+                get_hotkey_manager().reload_hotkeys()
+            except Exception as e:
+                BM_LOG.warning(f"安装后同步快捷键失败: {e}")
 
         # 2. 右键菜单
         if config.triggers and config.triggers.context_menu.enabled:

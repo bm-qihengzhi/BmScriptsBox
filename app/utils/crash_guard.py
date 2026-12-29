@@ -6,6 +6,7 @@ SPDX-License-Identifier: LicenseRef-Commons-Clause
 
 崩溃诊断：捕获未处理异常与 Qt 消息，同步写入 BmLogs/crash.log。
 """
+import os
 import sys
 import threading
 import traceback
@@ -41,6 +42,37 @@ def append_crash_log(text: str):
 
 def write_lifecycle_marker(text: str):
     append_crash_log(f'[{datetime.now():%Y-%m-%d %H:%M:%S}] {text}')
+
+
+def _main_log_path() -> Path:
+    override = os.environ.get('BM_LOG_DIR')
+    if override:
+        root = Path(override)
+    elif getattr(sys, 'frozen', False):
+        root = Path(sys.executable).parent
+    else:
+        root = _root()
+    return root / 'BmLogs' / 'BmLogs.log'
+
+
+def append_main_log_sync(level: str, message: str):
+    """同步追加一行到主日志 BmLogs.log。
+
+    Qt FATAL 会立刻 abort 进程，异步日志队列来不及落盘（“本次日志”看不到），
+    因此致命消息必须直接同步写文件。
+    """
+    try:
+        path = _main_log_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime('%Y-%m-%d %H:%M:%S,%f')[:-3]
+        thread_name = threading.current_thread().name
+        with open(path, 'a', encoding='utf-8', errors='replace') as f:
+            for line in str(message).splitlines() or ['']:
+                f.write(f"{stamp} - BmScriptsBox - {level} - [{thread_name}] "
+                        f"- crash_guard.py:0 - {line}\n")
+            f.flush()
+    except Exception:
+        pass
 
 
 def _write_exception(prefix: str, exc_type, exc_value, exc_tb):
@@ -110,7 +142,10 @@ def install_qt_message_handler():
             if mode in (QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg):
                 level = 'FATAL' if mode == QtMsgType.QtFatalMsg else 'CRITICAL'
                 append_crash_log(f'[{datetime.now():%Y-%m-%d %H:%M:%S}] [Qt {level}] {text}')
-                BM_LOG.critical(f'[Qt {level}] {text}')
+                if mode == QtMsgType.QtFatalMsg:
+                    append_main_log_sync('CRITICAL', f'[Qt FATAL] {text}')
+                else:
+                    BM_LOG.critical(f'[Qt {level}] {text}')
             elif mode == QtMsgType.QtWarningMsg:
                 BM_LOG.warning(f'[Qt WARNING] {text}')
             # QtDebugMsg / QtInfoMsg 不落盘，避免刷屏

@@ -57,7 +57,6 @@ class RouseMonitor(QObject):
         except (AttributeError, Exception) as e:
             BM_LOG.warning(f"读取双击唤醒配置失败，使用默认值: {e}")
         self._hook_id = self._kb.hook(self._on_key_event)
-        BM_LOG.error(f"[双击唤醒] 监听已启动, targets={self.target_keys}")
 
     def _on_key_event(self, event):
         """底层按键回调"""

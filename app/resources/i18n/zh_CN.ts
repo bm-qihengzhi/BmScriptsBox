@@ -3456,5 +3456,65 @@ Running scripts are skipped and local scripts are never updated.</source>
         <source>Switching theme requires restarting the app. Continue?</source>
         <translation>切换主题需要重启软件，是否继续？</translation>
     </message>
+    <message>
+        <location filename="cloud/view/update_win.py"/>
+        <source>Updated %1, failed %2. Check the log for details.</source>
+        <translation>更新成功 %1 个，失败 %2 个，详细请看日志</translation>
+    </message>
+    <message>
+        <location filename="view/update_ui/update_win_disp.py"/>
+        <source>New version available: v%1</source>
+        <translation>发现新版本 v%1</translation>
+    </message>
+    <message>
+        <location filename="view/update_ui/update_win_disp.py"/>
+        <source>Current version v%1 → v%2</source>
+        <translation>当前版本 v%1 → v%2</translation>
+    </message>
+    <message>
+        <location filename="view/update_ui/update_win_disp.py"/>
+        <source>New version available: v%1. Please install the latest version</source>
+        <translation>发现新版本 v%1，请安装最新版本</translation>
+    </message>
+    <message>
+        <location filename="view/update_ui/update_win_disp.py"/>
+        <source>Downloading v%1</source>
+        <translation>正在下载 v%1</translation>
+    </message>
+    <message>
+        <location filename="view/update_ui/update_win_disp.py"/>
+        <source>Download files</source>
+        <translation>下载文件</translation>
+    </message>
+    <message>
+        <location filename="view/update_ui/update_win_disp.py"/>
+        <source>Apply update</source>
+        <translation>写入更新</translation>
+    </message>
+    <message>
+        <location filename="view/update_ui/update_win_disp.py"/>
+        <source>Restart automatically</source>
+        <translation>自动重启</translation>
+    </message>
+    <message>
+        <location filename="view/update_ui/update_win_disp.py"/>
+        <source>Update complete, restarting...</source>
+        <translation>更新完成，正在重启…</translation>
+    </message>
+    <message>
+        <location filename="view/update_ui/update_win_disp.py"/>
+        <source>Update downloaded. The app will restart automatically.</source>
+        <translation>更新已下载，软件即将自动重启</translation>
+    </message>
+    <message>
+        <location filename="view/update_ui/update_win_disp.py"/>
+        <source>Restarts automatically when done</source>
+        <translation>完成后自动重启</translation>
+    </message>
+    <message>
+        <location filename="view/update_ui/update_win_disp.py"/>
+        <source>Check your network and try again</source>
+        <translation>请检查网络后重试</translation>
+    </message>
 </context>
 </TS>

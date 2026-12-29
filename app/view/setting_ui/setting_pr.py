@@ -16,6 +16,7 @@ from xsideui import XLoadingMask, XMessageBox, XNotif, XI18N, theme_manager, tr
 
 from app.data import ProjectGlobal
 from app.utils import BmNotify, async_logger_manager, BmTools, BM_LOG, BmError
+from app.utils.thread_utils import stop_qthread
 from app.servers.monitor import (get_double_monitor, get_wake_hotkey_monitor,
                                  canonical_hotkey, is_valid_wake_hotkey)
 
@@ -33,9 +34,27 @@ class SettingPresenter:
         """
         获取软件配置
         """
-        self.config_work = ReadConfigThread()
-        self.config_work.start()
-        self.config_work.finished.connect(self.view.update_setting)
+        old = self.config_work
+        if old is not None:
+            stop_qthread(old)
+        work = ReadConfigThread()
+        work.config_loaded.connect(self.view.update_setting)
+        work.finished.connect(lambda w=work: self._on_config_work_finished(w))
+        self.config_work = work
+        work.start()
+
+    def _on_config_work_finished(self, worker):
+        if self.config_work is worker:
+            self.config_work = None
+        try:
+            worker.deleteLater()
+        except RuntimeError:
+            pass
+
+    def shutdown(self):
+        work = self.config_work
+        self.config_work = None
+        stop_qthread(work)
 
     def update_language(self, index):
         """设置软件语言"""
@@ -290,7 +309,7 @@ class ReadConfigThread(QThread):
     """
     读取配置文件线程
     """
-    finished = Signal(dict)
+    config_loaded = Signal(dict)
 
     def __init__(self):
         super().__init__()
@@ -302,7 +321,7 @@ class ReadConfigThread(QThread):
             self.db = ConfigDatabase()
         config = self.db.get_all()
         ProjectGlobal.CONFIG = config
-        self.finished.emit(config)
+        self.config_loaded.emit(config)
 
 
 if __name__ == '__main__':

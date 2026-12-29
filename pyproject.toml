@@ -1,6 +1,6 @@
 [project]
 name = "bmscriptsbox"
-version = "1.6.0"
+version = "2.4.2"
 description = "BmScriptsBox - Windows跨语言脚本调度与管理软件"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -22,7 +22,7 @@ classifiers = [
 ]
 dependencies = [
     "PySide6-Essentials>=6.8,<6.9",
-    "xsideui>=2.1.1",
+    "xsideui>=2.1.8",
     "flask==3.0.3",
     "requests==2.32.4",
     "peewee>=3.18,<4",
@@ -47,4 +47,6 @@ Homepage = "https://www.bm-box.cn"
 Repository = "https://github.com/bm-qihengzhi/BmScriptsBox"
 Issues = "https://github.com/bm-qihengzhi/BmScriptsBox/issues"
 
-
+# xsideui 2.x 未上 PyPI，锁到本地 wheel（与 .venv 当前安装同源）；PyPI 发布后删除本节
+[tool.uv.sources]
+xsideui = { path = "../xsideui-new/dist/xsideui-2.1.9-py3-none-any.whl" }

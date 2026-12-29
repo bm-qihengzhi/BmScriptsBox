@@ -21,6 +21,7 @@ class SettingsController(QObject):
     login_badge = Signal(bool)
     script_updates_changed = Signal(int)
     check_updates_requested = Signal()
+    script_update_page_check = Signal()
     install_finished = Signal(dict)
     language_changed = Signal()
     restart_requested = Signal()
@@ -72,6 +73,8 @@ class SettingsController(QObject):
                 page.updates_changed.connect(self.script_updates_changed.emit)
                 page.check_updates_requested.connect(
                     self.check_updates_requested.emit)
+                page.remote_check_requested.connect(
+                    self.script_update_page_check.emit)
                 return page
             if nav_id == NavId.SYS_PUSH and HAS_WECHAT_PUSH:
                 from .push_win_set import PushWidget
@@ -99,4 +102,5 @@ class SettingsController(QObject):
                     shutdown()
                 except Exception as exc:
                     BM_LOG.error("设置页面关闭失败: %s" % exc)
+        self._presenter.shutdown()
         self._pages.clear()

@@ -19,6 +19,7 @@ from xsideui import XIcon, XI18N, theme_manager, tr
 
 import perf_trace
 from app.utils import BM_LOG, BmNotify, BmTools
+from app.utils.thread_utils import stop_qthread
 from app.view.index_ui import custom_rc
 from app.view.config_center.nav_spec import (
     ACTION_NAV_IDS, HAS_PUBLISH, HAS_SCRIPT_UPDATE, HAS_USER, HAS_WECHAT_PUSH,
@@ -92,6 +93,7 @@ class ApplicationShell(QObject):
         self._poll_notified_version = None
         self._scripts_cache = []
         self._auto_script_update_work = None
+        self._last_script_update_remote = None
         self._scheduled_work = None
         self.scripts_page = None
         self.market_page = None
@@ -158,7 +160,7 @@ class ApplicationShell(QObject):
         QTimer.singleShot(1500, self._ensure_htmlinvoke)
         QTimer.singleShot(2000, self._prewarm_page_modules)
         QTimer.singleShot(3000, self._prewarm_page_widgets)
-        QTimer.singleShot(5000, self._refresh_script_updates)
+        QTimer.singleShot(20000, self._refresh_script_updates)
         QTimer.singleShot(8000, self._startup_backup_and_check)
         if self.market_catalog is not None:
             QTimer.singleShot(random.randint(3000, 30000),
@@ -229,6 +231,8 @@ class ApplicationShell(QObject):
             self._on_script_updates)
         self.settings_controller.check_updates_requested.connect(
             self._on_manual_check_updates)
+        self.settings_controller.script_update_page_check.connect(
+            self._on_script_update_page_check)
         self.settings_controller.login_badge.connect(self.on_login_badge)
         self.settings_controller.language_changed.connect(self.config.retranslate)
         self.settings_controller.language_changed.connect(
@@ -341,6 +345,13 @@ class ApplicationShell(QObject):
             'boot:scripts-loaded', f'{len(self._scripts_cache)} scripts')
         if self.scripts_page is not None:
             self.scripts_page.set_scripts(self._scripts_cache)
+        update_page = (self.settings_controller._pages.get(NavId.SCRIPTS_UPDATE)
+                       if self.settings_controller is not None else None)
+        if update_page is not None and hasattr(update_page, 'refresh_local_versions'):
+            try:
+                update_page.refresh_local_versions(scripts=self._scripts_cache)
+            except Exception as exc:
+                BM_LOG.warning(f"刷新脚本更新页失败: {exc}")
 
     def close_app(self):
         if self._closed:
@@ -349,6 +360,15 @@ class ApplicationShell(QObject):
         app_timer = getattr(self, '_app_update_timer', None)
         if app_timer is not None:
             app_timer.stop()
+        script_timer = getattr(self, '_script_update_timer', None)
+        if script_timer is not None:
+            script_timer.stop()
+        badge = getattr(self, '_update_badge', None)
+        if badge is not None:
+            try:
+                badge.shutdown()
+            except Exception as exc:
+                BM_LOG.warning("脚本更新检查关闭失败: %s" % exc)
         self._stop_prewarm_timer()
         if self._update_check is not None:
             try:
@@ -357,19 +377,18 @@ class ApplicationShell(QObject):
                 pass
             self._update_check = None
         auto_update = getattr(self, '_auto_script_update_work', None)
+        self._auto_script_update_work = None
         if auto_update is not None:
-            try:
-                if auto_update.isRunning():
-                    auto_update.quit()
-                    if not auto_update.wait(1000):
-                        auto_update.terminate()
-                        auto_update.wait(1000)
-            except RuntimeError:
-                pass
-            self._auto_script_update_work = None
+            stop_qthread(auto_update)
         self.launcher.hide()
         self.config.hide()
         if self._update_window is not None:
+            shutdown = getattr(self._update_window, 'shutdown', None)
+            if callable(shutdown):
+                try:
+                    shutdown()
+                except Exception:
+                    pass
             self._update_window.close()
             self._update_window = None
         if hasattr(self, 'tray'):
@@ -384,12 +403,12 @@ class ApplicationShell(QObject):
         if self.settings_controller is not None:
             self.settings_controller.shutdown()
         self.launcher.shutdown()
+        from app.servers.scripts import ScriptRunner
+        ScriptRunner.terminate_all()
         self._script_presenter.shutdown()
         self.presenter.shutdown()
         if self.market_catalog is not None:
             self.market_catalog.shutdown()
-        from app.servers.scripts import ScriptRunner
-        ScriptRunner.terminate_all()
         from app.utils import htmlinvoke
         htmlinvoke.stop_daemon()
         QApplication.quit()
@@ -613,10 +632,25 @@ class ApplicationShell(QObject):
             self.config.set_script_updates(False)
         self._refresh_script_updates(force=True)
 
+    def _on_script_update_page_check(self):
+        """脚本更新页首次显示：优先复用最近一次检查结果，没有才发起检查。"""
+        if getattr(self, '_last_script_update_remote', None) is None:
+            self._refresh_script_updates()
+        remote = getattr(self, '_last_script_update_remote', None)
+        update_page = (self.settings_controller._pages.get(NavId.SCRIPTS_UPDATE)
+                       if self.settings_controller is not None else None)
+        if update_page is not None and remote:
+            try:
+                if list(getattr(update_page, '_all_remote', []) or []) != remote:
+                    update_page.update_remote_version(remote, notify=False)
+            except Exception as exc:
+                BM_LOG.warning(f"复用脚本更新结果失败: {exc}")
+
     def _on_script_updates_checked(self, remote_data, count):
         from app.cloud.works.script_update_badge import is_script_auto_update_enabled
         manual = bool(getattr(self, '_manual_script_check', False))
         self._manual_script_check = False
+        self._last_script_update_remote = list(remote_data or [])
         auto_enabled = is_script_auto_update_enabled()
         update_page = (self.settings_controller._pages.get(NavId.SCRIPTS_UPDATE)
                        if self.settings_controller is not None else None)
@@ -670,24 +704,35 @@ class ApplicationShell(QObject):
             return
         BM_LOG.info(f"自动更新脚本开始: {len(updatable)} 个")
         work = UpdateScriptsWork(updatable, parent=self)
-        work.finished.connect(self._on_auto_script_update_finished)
-        work.finished.connect(lambda _data=None, w=work: w.deleteLater())
+        work.completed_signal.connect(self._on_auto_script_update_finished)
+        work.finished.connect(
+            lambda w=work: self._on_auto_script_update_worker_finished(w))
         self._auto_script_update_work = work
         work.start()
 
+    def _on_auto_script_update_worker_finished(self, worker):
+        if self._auto_script_update_work is worker:
+            self._auto_script_update_work = None
+        try:
+            worker.deleteLater()
+        except RuntimeError:
+            pass
+
     def _on_auto_script_update_finished(self, data=None):
-        self._auto_script_update_work = None
         if isinstance(data, dict):
             BM_LOG.info(f"自动更新脚本结束: {data.get('msg', '')}")
+            for item in data.get('failed') or []:
+                BM_LOG.warning(
+                    f"自动更新失败 {item.get('script_id')}: {item.get('msg', '')}")
+        scripts = None
         try:
+            from app.data import ProjectGlobal, ScriptDatabase
+            scripts = ScriptDatabase().get_all_scripts()
+            ProjectGlobal.safe_set('SCRIPTS', scripts)
+            self._on_scripts_loaded(scripts)
             self._script_presenter.refresh_scripts()
         except Exception as exc:
             BM_LOG.warning(f"自动更新后刷新脚本列表失败: {exc}")
-        update_page = (self.settings_controller._pages.get(NavId.SCRIPTS_UPDATE)
-                       if self.settings_controller is not None else None)
-        if update_page is not None and getattr(update_page, '_all_remote', None):
-            update_page.update_remote_version(update_page._all_remote,
-                                              notify=False)
         self.config.set_script_updates(False)
 
     def _on_script_updates(self, count, notify=True):

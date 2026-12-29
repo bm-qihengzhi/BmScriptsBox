@@ -11,6 +11,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Dict, List, Optional
 
+from app.utils.thread_utils import stop_qthread
 from PySide6.QtCore import QObject, QSize, Qt, Signal
 from PySide6.QtGui import QGuiApplication, QIcon, QPixmap
 
@@ -211,9 +212,7 @@ class IconCache(QObject):
         self._queue = []
         self._queued.clear()
         worker = self._worker
+        self._worker = None
         if worker is not None:
             worker.cancel()
-            if not worker.wait(2000):
-                worker.terminate()
-                worker.wait(1000)
-        self._worker = None
+            stop_qthread(worker, wait_ms=2000)

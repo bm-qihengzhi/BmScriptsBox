@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from PySide6.QtCore import QFileSystemWatcher, QObject, QThread, QTimer, Signal
+from app.utils.thread_utils import stop_qthread
 
 from xsideui import IconName
 
@@ -578,15 +579,11 @@ class LauncherService(QObject):
         except (RuntimeError, TypeError):
             pass
         worker = self._worker
-        if worker is not None:
-            worker.cancel()
-            if not worker.wait(3000):
-                worker.terminate()
-                worker.wait(1000)
         warm_worker = self._warm_worker
-        if warm_worker is not None:
-            if not warm_worker.wait(3000):
-                warm_worker.terminate()
-                warm_worker.wait(1000)
         self._worker = None
         self._warm_worker = None
+        if worker is not None:
+            worker.cancel()
+            stop_qthread(worker)
+        if warm_worker is not None:
+            stop_qthread(warm_worker)

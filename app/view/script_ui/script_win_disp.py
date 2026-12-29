@@ -17,6 +17,7 @@ from xsideui import XComboBox, XFlowLayout, XLineEdit, XCarousel, XLabel, XImage
     tr, XI18N, theme_manager
 
 from app.utils import BM_LOG, BmNotify, BmTools
+from app.utils.thread_utils import stop_qthread
 from app.utils.badge import is_local_badge
 
 from .script_actions import popup_script_menu
@@ -417,6 +418,15 @@ class ScriptsWidget(QWidget):
         self._preload_order = []
         self._preload_sig = None
         self._cancel_render_batch()
+
+    def shutdown(self):
+        self.cancel_preload()
+        workers = [self._export_work, self._batch_uninstall_worker]
+        self._export_work = None
+        self._batch_uninstall_worker = None
+        self._batch_uninstall_queue = []
+        for worker in workers:
+            stop_qthread(worker)
 
     def _preload_next_batch(self):
         if not self._preload_queue:
@@ -958,7 +968,6 @@ class ScriptsWidget(QWidget):
         self._refresh_batch_bar()
 
     def _on_batch_export_finished(self, data):
-        self._export_work = None
         self._refresh_batch_bar()
         if not data.get('state'):
             BmNotify().show_error_notify(

@@ -18,6 +18,7 @@ from xsideui import (IconName, XButtonVariant, XCheckBox, XColor, XComboBox, XGr
 
 from app.data import ProjectGlobal
 from app.utils import BM_LOG, BmNotify, BmTools
+from app.utils.thread_utils import stop_qthread
 
 from .setting_pr import CleanResourceThread, ScanResourceThread
 
@@ -632,7 +633,8 @@ class BasicSettingsPage(QWidget):
             )
             work.consent_signal.connect(self._on_restore_consent)
             work.finished_signal.connect(self._on_restore_finished)
-            work.finished.connect(work.deleteLater)
+            work.finished.connect(lambda w=work: self._on_work_finished(
+                w, '_restore_work'))
             self._restore_work = work
             work.start()
         except Exception as exc:
@@ -661,7 +663,6 @@ class BasicSettingsPage(QWidget):
         if self._restore_loading is not None:
             self._restore_loading.hide()
             self._restore_loading = None
-        self._restore_work = None
         if data.get('state'):
             BmNotify().show_success_notify(
                 tr('Restore completed, the app will restart'), in_window=True)
@@ -701,11 +702,35 @@ class BasicSettingsPage(QWidget):
             value /= 1024
         return f"{value:.1f} TB"
 
+    def _on_work_finished(self, worker, attr):
+        if getattr(self, attr, None) is worker:
+            setattr(self, attr, None)
+        try:
+            worker.deleteLater()
+        except RuntimeError:
+            pass
+
+    def shutdown(self):
+        works = [self._scan_thread, self._clean_thread, self._restore_work]
+        self._scan_thread = None
+        self._clean_thread = None
+        self._restore_work = None
+        for work in works:
+            stop_qthread(work)
+
     def _start_clean_resources(self):
+        if self._scan_thread is not None:
+            try:
+                if self._scan_thread.isRunning():
+                    return
+            except RuntimeError:
+                pass
         self._loading = XLoadingMask.show_loading(self, tr('Scanning...'))
-        self._scan_thread = ScanResourceThread()
-        self._scan_thread.scanned.connect(self._on_resources_scanned)
-        self._scan_thread.start()
+        work = ScanResourceThread()
+        work.scanned.connect(self._on_resources_scanned)
+        work.finished.connect(lambda w=work: self._on_work_finished(w, '_scan_thread'))
+        self._scan_thread = work
+        work.start()
 
     def _on_resources_scanned(self, report: dict):
         if self._loading is not None:
@@ -742,9 +767,11 @@ class BasicSettingsPage(QWidget):
         if not XMessageBox.ask(self, tr('Resource Cleanup'), message):
             return
         self._loading = XLoadingMask.show_loading(self, tr('Cleaning...'))
-        self._clean_thread = CleanResourceThread()
-        self._clean_thread.cleaned.connect(self._on_resources_cleaned)
-        self._clean_thread.start()
+        work = CleanResourceThread()
+        work.cleaned.connect(self._on_resources_cleaned)
+        work.finished.connect(lambda w=work: self._on_work_finished(w, '_clean_thread'))
+        self._clean_thread = work
+        work.start()
 
     def _on_resources_cleaned(self, result: dict):
         if self._loading is not None:

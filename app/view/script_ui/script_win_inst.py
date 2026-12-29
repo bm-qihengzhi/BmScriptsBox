@@ -310,13 +310,22 @@ class InstallScriptWindow(XDialog):
         self.terminal.clear()
         self.append_styled_log(
             XI18N.x_tr('Importing script package...'), 'STAGE')
-        self._import_work = ImportScriptPackageWork(package_path)
-        self._import_work.progress_signal.connect(self._import_progress)
-        self._import_work.install_log_signal.connect(self._install_progress)
-        self._import_work.finished_signal.connect(self._import_finished)
-        self._import_work.consent_signal.connect(self._handle_consent)
-        self._import_work.finished.connect(self._import_work.deleteLater)
-        self._import_work.start()
+        work = ImportScriptPackageWork(package_path)
+        work.progress_signal.connect(self._import_progress)
+        work.install_log_signal.connect(self._install_progress)
+        work.finished_signal.connect(self._import_finished)
+        work.consent_signal.connect(self._handle_consent)
+        work.finished.connect(lambda w=work: self._on_import_work_finished(w))
+        self._import_work = work
+        work.start()
+
+    def _on_import_work_finished(self, worker):
+        if getattr(self, '_import_work', None) is worker:
+            self._import_work = None
+        try:
+            worker.deleteLater()
+        except RuntimeError:
+            pass
 
     def _import_progress(self, data: dict):
         msg = XI18N.x_tr('Importing %1/%2: %3')
@@ -326,7 +335,6 @@ class InstallScriptWindow(XDialog):
         self.append_styled_log(msg, 'STAGE')
 
     def _import_finished(self, data: dict):
-        self._import_work = None
         for item in data.get('failed') or []:
             self.append_styled_log(
                 XI18N.x_tr('Import failed: %1 - %2').replace(

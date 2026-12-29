@@ -11,6 +11,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from xsideui import tr
 
 from app.utils import BM_LOG
+from app.utils.thread_utils import stop_qthread
 
 
 class MarketInstallController(QObject):
@@ -23,6 +24,7 @@ class MarketInstallController(QObject):
         self._work_factory = work_factory
         self._work = None
         self._download_work = None
+        self._download_works = []
         self._active_id = ""
         self._active_script_id = ""
         self._parent_widget = None
@@ -69,7 +71,7 @@ class MarketInstallController(QObject):
         work.finished_signal.connect(
             lambda data: self._on_finished(item.id, data))
         work.consent_signal.connect(self._on_consent)
-        work.finished.connect(work.deleteLater)
+        work.finished.connect(lambda w=work: self._on_work_finished(w))
 
         self._work = work
         self._active_id = item.id
@@ -82,16 +84,25 @@ class MarketInstallController(QObject):
     def shutdown(self):
         self._closing = True
         work = self._work
-        if work is not None:
-            try:
-                if not work.wait(3000):
-                    work.terminate()
-                    work.wait(1000)
-            except Exception:
-                pass
         self._work = None
+        stop_qthread(work)
+        downloads = list(self._download_works)
+        if self._download_work is not None and self._download_work not in downloads:
+            downloads.append(self._download_work)
+        self._download_works = []
+        self._download_work = None
+        for item in downloads:
+            stop_qthread(item)
         self._active_id = ""
         self._active_script_id = ""
+
+    def _on_work_finished(self, worker):
+        if self._work is worker:
+            self._work = None
+        try:
+            worker.deleteLater()
+        except RuntimeError:
+            pass
 
     # ---------- 回调 ----------
 
@@ -107,7 +118,6 @@ class MarketInstallController(QObject):
         if self._closing:
             return
         script_id = self._active_script_id
-        self._work = None
         self._active_id = ""
         self._active_script_id = ""
         ok = bool(isinstance(data, dict) and data.get("status"))
@@ -147,8 +157,12 @@ class MarketInstallController(QObject):
             from app.cloud.works.market_work import AddDownloadWork
             work = AddDownloadWork(script_id)
             work.finished.connect(work.deleteLater)
-            work.start()
+            work.finished.connect(
+                lambda w=work: self._download_works.remove(w)
+                if w in self._download_works else None)
+            self._download_works.append(work)
             self._download_work = work
+            work.start()
         except Exception as exc:
             BM_LOG.warning(f"记录市场下载失败: {exc}")
 

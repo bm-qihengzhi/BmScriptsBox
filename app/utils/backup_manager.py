@@ -971,7 +971,7 @@ def request_auto_backup(reason: str, delay: float = AUTO_BACKUP_DEBOUNCE_SECONDS
 
 
 def _run_pending_auto_backup():
-    global _auto_timer, _auto_running
+    global _auto_timer, _auto_running, _auto_rerun_reasons
     with _auto_state_lock:
         reasons = sorted(_auto_reasons)
         _auto_reasons.clear()
@@ -993,7 +993,7 @@ def _run_pending_auto_backup():
                 timer = threading.Timer(
                     AUTO_BACKUP_DEBOUNCE_SECONDS, _run_pending_auto_backup)
                 timer.daemon = True
-                globals()['_auto_timer'] = timer
+                _auto_timer = timer
                 timer.start()
 
 

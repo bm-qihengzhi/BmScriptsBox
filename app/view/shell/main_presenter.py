@@ -13,6 +13,7 @@ from PySide6.QtWidgets import QSystemTrayIcon
 from xsideui import tr
 
 from app.utils import BM_LOG, BmNotify, BmTools
+from app.utils.thread_utils import stop_qthread
 
 
 class MainPresenter(QObject):
@@ -85,16 +86,25 @@ class MainPresenter(QObject):
         else:
             BmNotify().show_info_notify(tr("Running script"))
 
+    @staticmethod
+    def _super_copy_available() -> bool:
+        """至少有一个启用超级复制的脚本时才允许弹面板"""
+        try:
+            from app.data import ProjectGlobal
+            scripts = ProjectGlobal.safe_get('SCRIPTS') or []
+            return any(getattr(script, 'quick_copy_active', False)
+                       for script in scripts)
+        except Exception:
+            return False
+
     def _on_fast_copy_triggered(self, text: str, error: str):
+        if not self._super_copy_available():
+            return
         if error:
             BmNotify().show_error_notify(tr("Failed to start the Super Copy panel"))
             return
         from app.view.fast_text_ui.fast_text_win_menu import FastTextMenu
-        if (not hasattr(self, '_text_menu_widget')
-                or not self._text_menu_widget
-                or self._text_menu_widget.isHidden()):
-            if getattr(self, '_text_menu_widget', None):
-                self._text_menu_widget.close()
+        if not getattr(self, '_text_menu_widget', None):
             self._text_menu_widget = FastTextMenu()
         self.hide_window.emit()
         self._text_menu_widget.set_clipboard_text(text)
@@ -123,6 +133,17 @@ class MainPresenter(QObject):
     def shutdown(self):
         if self._work_manager:
             self._work_manager.stop_all()
+        workers = list(self._hotkey_workers.values())
+        self._hotkey_workers.clear()
+        for worker in workers:
+            stop_qthread(worker)
+        menu = getattr(self, '_text_menu_widget', None)
+        self._text_menu_widget = None
+        if menu is not None and hasattr(menu, 'shutdown'):
+            try:
+                menu.shutdown()
+            except Exception as exc:
+                BM_LOG.warning("超级复制面板关闭失败: %s" % exc)
 
     def start_update(self, save_dir: str):
         if not save_dir:

@@ -16,6 +16,7 @@ from xsideui import XListWidget, XDialog, tr, XI18N
 
 from app.data import ProjectGlobal
 from app.utils import BmNotify, BmTools
+from app.utils.thread_utils import stop_qthread
 from app.works import ExecuteScriptWork
 from .fast_text_signal import MouseSignals
 
@@ -30,6 +31,8 @@ class FastTextMenu(XDialog):
         self.mouse_listener = None
         self.is_listening = False
         self._clipboard_text = ""
+        self._workers = []
+        self.run = None
         self._hwnd = 0      # 原生窗口句柄，用于物理像素命中判断
         self.setWindowFlag(Qt.WindowStaysOnTopHint, True)  # 设置窗口永远在最上层
         self.setAttribute(Qt.WA_ShowWithoutActivating)
@@ -93,13 +96,38 @@ class FastTextMenu(XDialog):
             return
 
         try:
-            self.run = ExecuteScriptWork(ctx)
-            self.run.execute_signal.connect(self._execute_notify)
-            self.run.start()
+            worker = ExecuteScriptWork(ctx)
+            worker.execute_signal.connect(self._execute_notify)
+            worker.finished.connect(
+                lambda w=worker: self._on_worker_finished(w))
+            self._workers.append(worker)
+            self.run = worker
+            worker.start()
         except Exception:
             ScriptLaunchService.cleanup(ctx)
             raise
         self.hide_window()
+
+    def _on_worker_finished(self, worker):
+        try:
+            if worker in self._workers:
+                self._workers.remove(worker)
+            worker.deleteLater()
+        except RuntimeError:
+            pass
+
+    def shutdown(self):
+        try:
+            self.stop_mouse_listener()
+        except Exception:
+            pass
+        workers = list(self._workers)
+        if self.run is not None and self.run not in workers:
+            workers.append(self.run)
+        self._workers = []
+        self.run = None
+        for worker in workers:
+            stop_qthread(worker)
 
     def _execute_notify(self, state):
         if state:
