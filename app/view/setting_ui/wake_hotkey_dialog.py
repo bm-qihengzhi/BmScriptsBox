@@ -41,6 +41,8 @@ class WakeHotkeyDialog(XDialog):
         self._keyboard_hook = None
         self._monitors_paused = False
         self._combo_detected.connect(self._on_combo_received)
+        # Esc/reject 只隐藏不触发 closeEvent，统一用 finished 兜底恢复全局热键
+        self.finished.connect(self._on_dialog_finished)
         self._init_ui()
         self._pause_monitors()
         self._start_capture()
@@ -147,7 +149,11 @@ class WakeHotkeyDialog(XDialog):
         self.hotkey_confirmed.emit(self._recorded_key)
         self.close()
 
-    def closeEvent(self, event):
+    def _on_dialog_finished(self, *_args):
+        self._cleanup_capture()
+
+    def _cleanup_capture(self):
+        """解除录制监听并恢复全局热键，幂等"""
         if self._keyboard_hook is not None and self._kb is not None:
             try:
                 self._kb.unhook(self._keyboard_hook)
@@ -155,4 +161,7 @@ class WakeHotkeyDialog(XDialog):
                 pass
             self._keyboard_hook = None
         self._resume_monitors()
+
+    def closeEvent(self, event):
+        self._cleanup_capture()
         super().closeEvent(event)

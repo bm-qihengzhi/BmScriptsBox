@@ -52,11 +52,59 @@ dependencies = [
 2. 如果不存在，下载匹配版本的**便携版 Python**（不会注入环境变量）
 3. 创建 `.venv` 虚拟环境
 4. 如果 `dependencies` 为空，**跳过虚拟环境创建和依赖安装**，直接用便携版 Python 运行
-5. 配置 UV 国内镜像和硬链接缓存
-6. 使用 `uv sync` 安装依赖
+5. 配置 UV 国内镜像（清华、南京大学等回退链）和硬链接缓存
+6. 使用 `uv sync` 安装依赖；若 `dependencies` 含 `torch==2.9.1+cu126` / `+cpu` 等本地版本后缀，自动附加南京大学 PyTorch 专用镜像 `https://mirrors.nju.edu.cn/pytorch/whl/<变体>`（支持 `cpu` / `cu118` / `cu121` / `cu124` / `cu126` / `cu128`）
 7. 设置环境变量 `PYTHONIOENCODING=utf-8` 和 `PYTHONUTF8=1`，避免中文乱码
 
-**注意事项**：Python 包含 tkinter 支持，脚本可以直接用。Python 版本最低支持 3.8。
+**注意事项**：Python 包含 tkinter 支持，脚本可以直接用。Python 版本最低支持 3.8。声明 PyTorch 时建议直接写带 CUDA 后缀的版本（如 `torch==2.9.1+cu126`），盒子会按后缀自动选源，普通依赖仍走 PyPI 镜像。
+
+### 直链依赖（PEP 508 URL）
+
+当 PyPI 镜像里没有你要的构建（例如带 CUDA 变体的第三方 wheel），可以在 `pyproject.toml` 里直接写下载地址：
+
+```toml
+[project]
+requires-python = ">=3.12"
+dependencies = [
+    "exllamav3 @ https://github.com/turboderp-org/exllamav3/releases/download/v1.7.1/exllamav3-1.7.1+cu128.torch2.11.0-cp312-cp312-win_amd64.whl",
+]
+```
+
+注意事项：
+
+- **Python 版本要对得上**：示例里的 wheel 标签是 `cp312-cp312-win_amd64`，只能装在 Python 3.12；`requires-python` 请写 `>=3.12`，否则会因 wheel 不兼容失败（直链不会自动换源）
+- **由 uv 直连下载**：直链依赖不走盒子配置的镜像与代理，GitHub 地址在国内可能很慢甚至超时；下载失败时盒子会提示改用更快的镜像地址
+- **换国内直链完全可行**：盒子不校验依赖域名，把链接换成国内可访问的地址（对象存储、ModelScope 等）即可
+- **也可以加加速前缀**：把地址写成 `https://<加速前缀>/https://github.com/.../xxx.whl`（前缀服务一般要求带上原链的 `https://`，具体按服务方约定）；注意别选只做 302 跳回 GitHub 原文件的服务——uv 会跟随重定向，最后还是从 GitHub 慢速下载
+- **返回的必须是真正的 wheel**：不能是 HTML 页面或登录页；**文件名要原样保留**（含 `+cu128.torch2.11.0` 这类本地版本段与 `cp312-cp312-win_amd64` 标签），uv 按文件名解析版本与兼容性，改名会导致版本/标签不匹配而安装失败
+- **能走索引就别写直链**：如果国内 PyPI 镜像已同步该包，直接写 `exllamav3==1.7.1` 更快，盒子会沿镜像链安装并按需换源；带 `+cu128` 这类本地版本后缀的构建通常只在项目自己的 releases 里
+- **不会反复下载**：直链 wheel 会进盒子的 uv 缓存并写进脚本的 `uv.lock`，重新安装不会重复下载
+
+---
+
+### Python 发行版选择（嵌入式 / 完整 CPython）
+
+盒子默认给脚本准备的是**官方 embeddable 精简版**（体积小、启动快），它**不含 `include/`（Python.h）、`libs/`、`venv`、`ensurepip`**。因此：
+
+- 装**预编译 wheel** 的模型（PyTorch、exllamav3、onnxruntime、transformers 等）→ 嵌入式版够用；
+- 需要**从源码编译扩展**或运行时 JIT 编译的（flash-attn 源码版、xformers 源码版、`torch.utils.cpp_extension` 等）→ 必须用**完整 CPython**。
+
+脚本可在 TOML 里声明需要哪种：
+
+```toml
+[bmscriptsbox.runtime]
+language = "python"
+language_version = ">=3.12"
+python_dist = "full"      # 可选：embed（默认，嵌入式精简版）| full（完整 CPython）
+```
+
+- `embed`（默认）：老脚本零影响；若嵌入式版本满足不了 `language_version`，安装会**直接报错**并提示改用 `python_dist = "full"`（不会自动换用完整版，避免同一脚本在不同机器上运行时环境不一致）。
+- `full`：使用盒子托管的完整 CPython（免安装解压即用，含 headers/libs/tkinter/venv），每个版本约 21MB；盒子已托管 3.11 / 3.12 / 3.13 / 3.14。
+- 完整 CPython 自带 tcl/tk，与嵌入式版的 GUI 补丁互不影响。
+
+::: tip 另一种选择
+不想让盒子准备 Python，也可以把脚本打包成 **EXE 形态**（`language = "exe"`），或在脚本目录里自带解释器并在 `entry` 指向它。
+:::
 
 ---
 

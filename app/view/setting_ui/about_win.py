@@ -33,17 +33,13 @@ class AboutWidget(QWidget):
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(file_path)))
 
     def get_version(self):
-        """直接读本地发布清单的版本号。
+        """显示当前盒子版本号。
 
-        本地小文件，同步读取即可；之前放 QThread 里 start() 后才 connect，
-        文件读得快时信号先发出、连接还没建立，标签就停在占位的 0.0.1 上。
+        统一走 app.utils.app_version：源码态读 pyproject.toml（version.json 是
+        发布清单，源码仓库里是陈旧值），发布态回退 version.json。
         """
-        try:
-            with open(BmTools.get_resources_path() / 'version.json', encoding='utf-8') as f:
-                version = json.load(f).get('version') or ''
-        except (OSError, ValueError) as exc:
-            BM_LOG.error(f"读取本地版本号失败: {exc}")
-            version = ''
+        from app.utils.app_version import get_app_version
+        version = get_app_version()
         self.version_label.setText(version or '—')
 
 

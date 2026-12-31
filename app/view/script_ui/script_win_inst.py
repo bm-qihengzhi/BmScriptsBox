@@ -382,12 +382,22 @@ class InstallScriptWindow(XDialog):
         self.append_styled_log(msg, level)
 
     def _handle_consent(self, payload: dict):
-        """外部二进制下载确认：弹窗询问用户，回填结果并唤醒安装线程"""
-        from app.view.script_ui.binary_consent_dialog import BinaryConsentDialog
+        """安装前确认：外部二进制下载确认 / 脚本运行条件确认"""
+        allow, remember = False, False
         try:
-            dialog = BinaryConsentDialog(payload, parent=self)
-            dialog.exec()
-            allow, remember = dialog.get_result()
+            if str(payload.get('kind') or '') == 'requirements':
+                from app.view.script_ui.requirement_dialog import (
+                    ScriptRequirementDialog)
+                dialog = ScriptRequirementDialog(payload, parent=self)
+                dialog.exec()
+                allow = bool(dialog.get_result())
+                remember = False
+            else:
+                from app.view.script_ui.binary_consent_dialog import (
+                    BinaryConsentDialog)
+                dialog = BinaryConsentDialog(payload, parent=self)
+                dialog.exec()
+                allow, remember = dialog.get_result()
         except Exception as e:
             self.append_styled_log(XI18N.x_tr("Binary consent dialog error: %1").replace("%1", str(e)), "ERROR")
             allow, remember = False, False

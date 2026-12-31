@@ -15,7 +15,7 @@ from app.utils import BM_LOG, BmTools
 from app.servers.context import ContextManager
 from app.servers.scripts import InstallScript
 from app.utils.parameter_generate import build_launch_env
-from app.servers.monitor import HotkeyManager
+from app.servers.monitor import get_hotkey_manager
 from app.servers.explorer import COMManager, SelectedFilesInExplorer, SelectedFolderInExplorer, \
     SelectedFilesAndFolderInExplorer, FileExplorerManager
 
@@ -297,7 +297,7 @@ class UninstallScriptWork(QThread):
             results['tasks'] = True
 
             self._emit_progress(3, '正在重载快捷键...')
-            HotkeyManager().reload_hotkeys()
+            get_hotkey_manager().reload_hotkeys()
             results['hotkeys'] = True
 
             # 通知 UI 刷新（脚本从列表消失）

@@ -15,7 +15,8 @@ from pathlib import Path
 from app.utils import BmTools, BM_LOG
 from app.servers.packages import PackagesManager
 from app.servers.packages.match_version import VersionMatcher
-from app.servers.models.model_manager import ModelManager
+from app.servers.models.model_manager import (ModelManager,
+                                             is_model_migration_active)
 
 # 盒子自带工具，永不清理（与 PackagesManager 安装名对应，小写比较）
 CORE_WHITELIST = {'uv', 'python', 'tkinter', 'pwsh', 'node', 'pnpm', 'webview-cli',
@@ -182,6 +183,8 @@ class ResourceCleaner:
     # --- 扫描（预览）---
 
     def scan(self) -> dict:
+        if is_model_migration_active():
+            raise RuntimeError('模型目录迁移进行中，请完成后再清理')
         bin_refs, model_ids, script_ids = self._collect_refs()
 
         plan_b = self._plan_binaries(bin_refs)
@@ -189,7 +192,20 @@ class ResourceCleaner:
         bin_names = sorted(plan_b['versions'].keys())
 
         plan_m = self._plan_models(model_ids, script_ids)
-        model_bytes = sum(_path_size(self.models.base_path / rid) for rid in plan_m['repo_ids'])
+        model_bytes = 0
+        model_ids_report = list(plan_m['repo_ids'])
+        for rid in plan_m['repo_ids']:
+            pth = self.models.cleanup_path(rid)
+            if pth is not None:
+                model_bytes += _path_size(pth)
+        try:
+            for orphan in self.models.list_orphan_models():
+                model_bytes += int(orphan.get('bytes') or 0)
+                rid = orphan.get('repo_id') or ''
+                if rid and rid not in model_ids_report:
+                    model_ids_report.append(rid)
+        except Exception as e:
+            BM_LOG.warning(f"[GC] 扫描孤儿模型失败: {e}")
 
         uv_ok = self.packages.find_installed('uv') is not None
         pnpm_ok = self.packages.find_installed('pnpm') is not None
@@ -197,7 +213,7 @@ class ResourceCleaner:
         # 缓存只 prune（未引用项），无法预先准确估算释放量，故不计入「可释放」
         return {
             'binaries': {'names': bin_names, 'bytes': bin_bytes},
-            'models': {'repo_ids': plan_m['repo_ids'], 'bytes': model_bytes},
+            'models': {'repo_ids': model_ids_report, 'bytes': model_bytes},
             'caches': {'uv': uv_ok, 'pnpm': pnpm_ok},
             'total_bytes': bin_bytes + model_bytes,
         }
@@ -205,6 +221,13 @@ class ResourceCleaner:
     # --- 执行清理 ---
 
     def clean(self) -> dict:
+        if is_model_migration_active():
+            return {
+                'freed_bytes': 0,
+                'removed': {'binaries': [], 'models': [], 'shims': []},
+                'failures': ['模型目录迁移进行中，已跳过清理'],
+                'caches': {},
+            }
         bin_refs, model_ids, script_ids = self._collect_refs()
         freed = 0
         failures = []
@@ -251,13 +274,43 @@ class ResourceCleaner:
         # 4) 模型
         plan_m = self._plan_models(model_ids, script_ids)
         for repo_id in plan_m['repo_ids']:
-            p = self.models.base_path / repo_id
+            p = self.models.cleanup_path(repo_id)
+            if p is None:
+                # 清单路径不在盒子管理根目录内，跳过删除避免误删用户目录
+                continue
             size = _path_size(p)
             ok = self._delete(p)
             if ok:
                 freed += size
                 self.models.remove_manifest_entry(repo_id)
                 removed['models'].append(repo_id)
+                self._prune_empty_owner(p)
+            else:
+                failures.append(str(p))
+
+        # 4.5) 孤儿模型目录（旧目录覆盖遗留 / 历史根目录残留）
+        try:
+            orphans = self.models.list_orphan_models()
+        except Exception as e:
+            BM_LOG.warning(f"[GC] 获取孤儿模型失败: {e}")
+            orphans = []
+        active_model_paths = set()
+        for info in self.models.iter_installed().values():
+            p = str((info or {}).get('path') or '')
+            if p:
+                active_model_paths.add(self.models._norm_path(p))
+        for orphan in orphans:
+            p = Path(orphan['path'])
+            if self.models._norm_path(p) in active_model_paths:
+                continue
+            if not self.models._is_under_root(p, Path(orphan.get('root') or p.parent)):
+                continue
+            size = _path_size(p)
+            ok = self._delete(p)
+            if ok:
+                freed += size
+                self.models.remove_orphan_path(p)
+                removed['models'].append(orphan.get('repo_id') or str(p))
                 self._prune_empty_owner(p)
             else:
                 failures.append(str(p))
@@ -303,8 +356,7 @@ class ResourceCleaner:
         """模型按 owner/repo 两级存储，owner 目录空则一并移除"""
         try:
             parent = deleted_path.parent
-            base = self.models.base_path
-            if parent != base and parent.exists() and not any(parent.iterdir()):
+            if parent.exists() and not any(parent.iterdir()):
                 parent.rmdir()
         except Exception:
             pass

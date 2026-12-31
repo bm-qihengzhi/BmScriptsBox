@@ -29,7 +29,7 @@ GET $API_BASE/api/model/path?repo_id=BAAI/bge-small-zh-v1.5
 
 | 参数 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
-| `repo_id` | 字符串 | 是 | — | 模型仓库 ID，需与 TOML 声明中的 `repo_id` 完全一致 |
+| `repo_id` | 字符串 | 是 | — | 模型仓库 ID，形如 `org/name`（仅允许字母数字 `._-` 和单个 `/`），需与 TOML 声明中的 `repo_id` 完全一致 |
 
 **请求示例**
 
@@ -65,6 +65,19 @@ curl "$API_BASE/api/model/path?repo_id=tencent/Hy-MT2-1.8B-1.25Bit-GGUF"
     "success": false
 }
 ```
+
+参数非法（400）：
+
+```json
+{
+    "code": 400,
+    "data": {},
+    "message": "repo_id 非法（应形如 org/name）",
+    "success": false
+}
+```
+
+返回路径来自用户配置的模型存储目录（「设置 → 数据管理 → 模型存储目录」，默认 `BmPackages/BmModels`），并按清单中的 `source / revision / files / files_meta` 校验完整性；未完成的 `.part` 不会被视为已下载。
 
 ---
 

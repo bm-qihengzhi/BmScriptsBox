@@ -1,6 +1,6 @@
 ---
 title: 模型管理
-description: 在 TOML 里声明 repo_id，盒子安装时自动下载 AI 模型；涵盖双下载源、文件过滤规则与运行时取路径。
+description: 在 TOML 里声明 repo_id 与 revision，盒子安装时自动下载 AI 模型；涵盖双下载源、文件过滤、存储目录与按需下载。
 status: 稳定
 docType: how-to
 audience: 脚本开发者
@@ -18,7 +18,7 @@ docVersion: 0.3.0
 
 * 共享机制：多个脚本共用同一模型时只下载一次，统一缓存，避免冗余存储。
 
-* 下载保障：支持断点续传，HuggingFace 模型自动走高速镜像。
+* 下载保障：`.part` + HTTP Range 断点续传、字节级进度、大小/哈希校验；HuggingFace 模型自动走国内镜像。
 
 ---
 
@@ -42,20 +42,20 @@ files = ["*.safetensors", "*.json"]
 ```plaintext
 安装流程
   │
-  ├─ 1. 检查 BmModels.json 清单 → 已下载则跳过
-  ├─ 2. 检查磁盘剩余空间 → 不足 10GB 终止安装
+  ├─ 1. 检查 BmModels.json 清单 → 来源/版本/文件均完整则跳过
+  ├─ 2. 磁盘预检 → 按待下总大小 × 1.1 + 5GB 余量检查
   ├─ 3. 列出仓库文件 → 按 files 模式过滤
-  ├─ 4. 逐个文件下载（每 0.5s 反馈实时进度）
-  ├─ 5. 更新 BmModels.json 记录
+  ├─ 4. 逐个文件下载到 .part（HTTP Range 续传，字节级进度）
+  ├─ 5. 校验大小/哈希 → 原子落盘并更新 BmModels.json 记录
   └─ 6. 继续后续安装流程
 ```
 
 关键行为：
 
-- **断点续传**：下载中断后重新安装，从断点处继续，不重复下载已完成的文件
-- **实时进度**：ModelScope 和 HuggingFace 下载均有每 0.5s 的速度与百分比反馈，显示在安装进度条上
+- **断点续传**：下载中断或取消后重新安装，从 `.part` 已有字节用 HTTP Range 继续，不重复下载已完成的文件
+- **实时进度**：ModelScope 和 HuggingFace 下载均提供字节级进度、速度与预计剩余时间，显示在安装进度条上
 - **失败回滚**：模型下载失败时，安装流程终止并回滚已创建的目录和数据库记录
-- **取消**：文件级别取消，每个文件下载完成后检查取消标志
+- **取消**：检查取消标志后中止，保留 `.part` 供下次续传
 
 ### 第三步：运行时获取模型路径
 
@@ -90,8 +90,9 @@ model_file = os.path.join(model_dir, "model.safetensors")
 | 字段 | 类型 | 必填 | 默认值 | 说明 |
 | --- | --- | --- | --- | --- |
 | `source` | 字符串 | 否 | `"modelscope"` | 模型来源，可选 `modelscope` 或 `huggingface` |
-| `repo_id` | 字符串 | 是 | — | 模型仓库 ID，从模型主页复制 |
+| `repo_id` | 字符串 | 是 | — | 模型仓库 ID，形如 `org/name`，从模型主页复制 |
 | `files` | 字符串数组 | 否 | `["*"]` | 需要下载的文件匹配模式，支持通配符 |
+| `revision` | 字符串 | 否 | ModelScope `master`、HuggingFace `main` | 分支、标签或 commit；不同版本分开记录 |
 
 **多模型声明：** 一个脚本可以依赖多个模型，每个模型独立声明：
 
@@ -105,6 +106,7 @@ files = ["*.safetensors", "*.json"]
 source = "huggingface"
 repo_id = "Qwen/Qwen2-0.5B-Instruct"
 files = ["*.safetensors", "*.json", "tokenizer.*"]
+revision = "main"    # 可选：指定分支、标签或 commit
 ```
 
 ---
@@ -119,9 +121,9 @@ files = ["*.safetensors", "*.json", "tokenizer.*"]
 
 ### HuggingFace
 
-通过 `huggingface_hub` SDK 列出文件，下载环节使用盒子内置下载器（支持断点续传和实时进度），自动启用国内镜像加速。
+通过 `huggingface_hub` SDK 的 `HfApi(endpoint=...)` 列出文件并读取文件大小/哈希，下载环节使用盒子内置下载器（支持断点续传与字节级进度），自动启用国内镜像加速。
 
-下载链接通过 `hf_hub_url()` 生成，自动拼接 `HF_ENDPOINT` 镜像地址（默认 `https://hf-mirror.com`），无需手动配置代理。
+始终优先 `HF_ENDPOINT` 镜像（默认 `https://hf-mirror.com`）并沿用系统代理，不直连 `huggingface.co`，无需手动配置代理。
 
 ---
 
@@ -144,7 +146,7 @@ files = ["*.safetensors", "*.json", "tokenizer.*"]
 
 安装时声明的模型会被**全部**下载。如果脚本要按用户选择加载 small / mini / large 这类不同规模的模型，全量下载既慢又占空间。
 
-这种情况改用 [按需下载模型接口](./http-api/model-download)：脚本运行时调 `POST /api/model/download`，需要哪个下哪个，并且能拿到实时进度。
+这种情况改用 [按需下载模型接口](./http-api/model-download)：脚本运行时调 `POST /api/model/download`，需要哪个下哪个，并且能拿到字节级进度；30GB 级大模型可传 `"async": true` 走异步任务，避免长时间阻塞。
 
 ```python
 resp = requests.post(f"{api_base}/api/model/download",
@@ -153,7 +155,7 @@ resp = requests.post(f"{api_base}/api/model/download",
 for line in resp.iter_lines(decode_unicode=True):
     evt = json.loads(line)
     if evt["event"] == "progress":
-        print(f'下载中 {evt["percent"]}%')
+        print(f'下载中 {evt["percent"]}%（{evt["bytes_done"]}/{evt.get("bytes_total")}）')
     elif evt["event"] == "done":
         model_dir = evt["path"]
 ```
@@ -164,12 +166,12 @@ for line in resp.iter_lines(decode_unicode=True):
 
 ## 存储位置
 
-模型文件统一存储在盒子管理目录下：
+模型统一存放在盒子的**模型存储目录**，默认在 `BmPackages/BmModels`，用户可在「设置 → 数据管理 → 模型存储目录」改到其他磁盘；切换或改回默认目录时，已有模型可通过模态窗口选择迁移，避免重复下载。
 
 ```plaintext
 BmScriptsBox/
   ├─ BmPackages/
-  │   └─ BmModels/
+  │   └─ BmModels/              # 默认模型存储目录，可在设置中修改
   │       ├─ BAAI/
   │       │   └─ bge-small-zh-v1.5/
   │       │       ├─ model.safetensors
@@ -181,10 +183,10 @@ BmScriptsBox/
   │               ├─ config.json
   │               └─ tokenizer.json
   └─ BmData/
-      └─ BmModels.json     # 模型下载清单（含 files / owners）
+      └─ BmModels.json          # 模型下载清单（含 source / revision / files / owners）
 ```
 
-`BmModels.json` 记录所有已下载模型的信息（来源、路径、文件模式 `files`、引用它的脚本 `owners`），盒子据此判断模型是否已下载、是否需要重新下载，以及清理时是否还有脚本在用。
+`BmModels.json` 记录所有已下载模型的信息（来源、版本、路径、文件模式 `files`、文件元数据 `files_meta`、存储根 `root`、引用它的脚本 `owners`），盒子据此判断模型是否已下载、是否需要重新下载，以及清理时是否还有脚本在用。切换目录后旧目录遗留的模型也会被资源清理扫描回收。
 
 ---
 
@@ -231,7 +233,7 @@ A：会。模型下载失败时，安装流程终止并回滚已创建的目录�
 A：不会。盒子检查 `BmModels.json` 清单，已下载则跳过，共享同一份文件。
 
 **Q：磁盘空间不足会怎样？**
-A：盒子检查剩余空间，不足 10GB 会终止安装；运行时按需下载则是剩余不足 1GB 时拒绝。
+A：盒子按待下文件总大小 × 1.1 + 5GB 余量检查模型存储目录所在磁盘，不足直接终止；HTTP 接口在剩余不足 1GB 时返回 507，其余空间不足在流内返回 `kind=no_space`。
 
 **Q：安装时不想把所有档位的模型都下下来？**
 A：把模型从 TOML 里去掉（或只声明必用的），其余用 [按需下载接口](./http-api/model-download) 在运行时按用户选择下载。

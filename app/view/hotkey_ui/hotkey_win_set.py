@@ -64,8 +64,11 @@ class HotkeySettingWidget(XDialog):
         self._conflict_check_fn = conflict_check_fn
         self.resize_content(360, 260)
         self._keyboard_hook = None
+        self._monitor_active = False
         self.add_ui()
         self._combo_detected.connect(self._on_combo_received)
+        # Esc/reject 只隐藏不触发 closeEvent，统一用 finished 兜底恢复全局热键
+        self.finished.connect(self._on_dialog_finished)
         self.start_monitor()
 
 
@@ -135,9 +138,13 @@ class HotkeySettingWidget(XDialog):
 
     def start_monitor(self):
         """启动键盘监听（暂停全局热键）"""
+        if self._monitor_active:
+            return
         import keyboard as kb
         self._kb = kb
         self.stop_requested = False
+        # 先标记再暂停：即使后续 on_press 失败，关闭时也会尝试恢复监听
+        self._monitor_active = True
         # 面板呼出热键也暂停：否则录制时命中该组合会触发面板、干扰按键捕获
         for getter in (get_hotkey_manager, get_double_monitor,
                        get_wake_hotkey_monitor):
@@ -145,13 +152,23 @@ class HotkeySettingWidget(XDialog):
                 getter().stop()
             except Exception as exc:
                 BM_LOG.warning(f"录制脚本快捷键时暂停监听失败: {exc}")
-        self._keyboard_hook = self._kb.on_press(self._on_key_event)
+        try:
+            self._keyboard_hook = self._kb.on_press(self._on_key_event)
+        except Exception as exc:
+            BM_LOG.warning(f"录制快捷键监听启动失败: {exc}")
+            self._keyboard_hook = None
 
     def stop_monitor(self):
-        """停止键盘监听（恢复全局热键）"""
+        """停止键盘监听（恢复全局热键），幂等"""
+        if not self._monitor_active:
+            return
+        self._monitor_active = False
         self.stop_requested = True
         if self._keyboard_hook:
-            self._kb.unhook(self._keyboard_hook)
+            try:
+                self._kb.unhook(self._keyboard_hook)
+            except Exception as exc:
+                BM_LOG.warning(f"录制快捷键监听解除失败: {exc}")
             self._keyboard_hook = None
         for getter in (get_wake_hotkey_monitor, get_hotkey_manager,
                        get_double_monitor):
@@ -159,6 +176,9 @@ class HotkeySettingWidget(XDialog):
                 getter().start()
             except Exception as exc:
                 BM_LOG.warning(f"录制脚本快捷键后恢复监听失败: {exc}")
+
+    def _on_dialog_finished(self, *_args):
+        self.stop_monitor()
 
     def closeEvent(self, event):
         self.stop_monitor()

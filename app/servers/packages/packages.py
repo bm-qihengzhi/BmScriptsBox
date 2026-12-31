@@ -22,6 +22,10 @@ from app.servers.packages.silent import SilentInstaller
 from app.servers.packages.unzip import ArchiveExtractor
 from app.utils import BmError, BmTools, BM_LOG
 
+# 南京大学 PyTorch wheel 镜像（支持 cpu / cu118 / cu121 / cu124 / cu126 / cu128）
+PYTORCH_INDEX_BASE = "https://mirrors.nju.edu.cn/pytorch/whl"
+PYTORCH_VARIANTS = frozenset({"cpu", "cu118", "cu121", "cu124", "cu126", "cu128"})
+
 
 class PackagesManager(QObject):
     """
@@ -374,26 +378,46 @@ class PackagesManager(QObject):
             self._emit_status("UV 国内加速镜像配置完成")
         return uv_path
 
-    def get_python(self, version_requirement: str) -> str:
-        """获取 Python 路径并自动修复 Tkinter 缺失问题"""
+    def get_python(self, version_requirement: str,
+                    python_dist: str = 'embed') -> str:
+        """获取 Python 路径并自动修复 Tkinter 缺失问题
+
+        python_dist:
+          - 'embed'（默认）：官方 embeddable 精简版（体积小，缺 headers/libs，无法编译 C 扩展）
+          - 'full'：完整 CPython（python-build-standalone 免安装版，含 headers/libs/tkinter/venv）
+        """
         matcher = VersionMatcher()
         local_data = self._read_manifest()
+        pkg_name = 'cpython' if python_dist == 'full' else 'python'
 
         # 尝试本地匹配
-        res = matcher.find_best_local_version(local_data, 'python', version_requirement)
+        res = matcher.find_best_local_version(local_data, pkg_name, version_requirement)
         if res.found:
             return str(res.path)
 
         # 远程下载 Python
-        py_path = self.install_cli('python', version_requirement)
-        py_ver = matcher.find_best_local_version(self._read_manifest(), 'python', version_requirement).version
+        try:
+            py_path = self.install_cli(pkg_name, version_requirement)
+        except BmError as exc:
+            if exc.code == 'env.package.no_matching_version':
+                if python_dist == 'full':
+                    raise RuntimeError(
+                        f'云端清单未提供满足 {version_requirement} 的完整 CPython，'
+                        f'请联系脚本作者或改用其它版本要求') from exc
+                raise RuntimeError(
+                    f'当前仅有嵌入式 Python，无法满足版本要求 {version_requirement}；'
+                    f'如需完整 CPython，请在脚本 TOML 中声明 python_dist = "full"') from exc
+            raise
+        py_ver = matcher.find_best_local_version(
+            self._read_manifest(), pkg_name, version_requirement).version
 
-        # 关联下载 Tkinter 并覆盖补丁
-        self._emit_status("正在为 Python 环境应用 Tkinter 补丁...")
-        tk_path = self.install_cli('tkinter', f">={py_ver}")
-        self.copy_contents(tk_path, str(Path(py_path).parent))
-
-        self._emit_status("Python GUI 环境配置完成")
+        if python_dist != 'full':
+            # 嵌入式发行版不带 tkinter，需要额外下载 tk 资源并覆盖补丁；
+            # 完整 CPython 自带 tcl/tk，不能覆盖
+            self._emit_status("正在为 Python 环境应用 Tkinter 补丁...")
+            tk_path = self.install_cli('tkinter', f">={py_ver}")
+            self.copy_contents(tk_path, str(Path(py_path).parent))
+            self._emit_status("Python GUI 环境配置完成")
         return py_path
 
     # --- 内部辅助方法 ---
@@ -563,18 +587,22 @@ class PackagesManager(QObject):
     # PyPI 源回退链：清华限流最狠（高频访问直接 403），失败后依次换源
     PIP_INDEX_CHAIN = (
         ("清华", "https://pypi.tuna.tsinghua.edu.cn/simple"),
+        ("南京大学", "https://mirrors.nju.edu.cn/pypi/web/simple"),
         ("阿里云", "https://mirrors.aliyun.com/pypi/simple"),
         ("腾讯云", "https://mirrors.cloud.tencent.com/pypi/simple"),
         ("中科大", "https://pypi.mirrors.ustc.edu.cn/simple"),
         ("官方", "https://pypi.org/simple"),
     )
+    PYTORCH_INDEX_BASE = PYTORCH_INDEX_BASE
+    PYTORCH_VARIANTS = PYTORCH_VARIANTS
 
     def uv_config_path(self) -> Path:
         return BmTools.get_base_scripts_path() / 'pyproject.toml'
 
-    def set_uv_index(self, index_url: str):
+    def set_uv_index(self, index_url: str, pytorch_variant: str = None):
         """把 uv 配置里的默认源换成指定地址（安装失败换源时调用）"""
-        self._create_uv_config(self.uv_config_path(), index_url=index_url)
+        self._create_uv_config(self.uv_config_path(), index_url=index_url,
+                               pytorch_variant=pytorch_variant)
 
     def current_uv_index(self) -> str:
         """读取当前配置里使用的源地址；读不到返回空串"""
@@ -587,19 +615,39 @@ class PackagesManager(QObject):
                 return url
         return ""
 
-    def _create_uv_config(self, toml_path: Path, index_url: str = None):
-        """生成 UV 配置文件并注入加速源"""
+    def _create_uv_config(self, toml_path: Path, index_url: str = None,
+                          pytorch_variant: str = None):
+        """生成 UV 配置文件并注入加速源；可选追加南大 PyTorch 索引。
+
+        pytorch_variant 非空时（cpu/cu118/cu121/cu124/cu126/cu128）追加对应
+        PyTorch wheel 索引，并开启 unsafe-best-match 让 +cuXXX 本地版本能命中
+        专用索引，同时 numpy 等普通依赖仍使用默认 PyPI 镜像。
+        """
         cache_path = (self.base_path / 'BmCache' / 'python').as_posix()
         url = index_url or self.PIP_INDEX_CHAIN[0][1]
-        content = (
-            f'[tool.uv]\n'
-            f'link-mode = "hardlink"\n'
-            f'cache-dir = "{cache_path}"\n\n'
-            f'[[tool.uv.index]]\n'
-            f'url = "{url}"\n'
-            f'default = true\n'
-        )
-        toml_path.write_text(content, encoding='utf-8')
+        variant = str(pytorch_variant or '').strip().lower() or None
+        if variant and variant not in self.PYTORCH_VARIANTS:
+            raise ValueError(f'不支持的 PyTorch 镜像变体: {variant}')
+        lines = [
+            '[tool.uv]',
+            'link-mode = "hardlink"',
+            f'cache-dir = "{cache_path}"',
+        ]
+        if variant:
+            lines.append('index-strategy = "unsafe-best-match"')
+        lines.extend([
+            '',
+            '[[tool.uv.index]]',
+            f'url = "{url}"',
+            'default = true',
+        ])
+        if variant:
+            lines.extend([
+                '',
+                '[[tool.uv.index]]',
+                f'url = "{self.PYTORCH_INDEX_BASE}/{variant}"',
+            ])
+        toml_path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
     def copy_contents(self, src: str, dst: str):
         """通用目录覆盖拷贝"""

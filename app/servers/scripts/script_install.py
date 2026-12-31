@@ -19,6 +19,7 @@ from app.data import ScriptDatabase
 from xsideui import XI18N, tr
 
 from app.utils import BmError, BmTools, BM_LOG
+from app.utils.app_version import format_version, get_app_version, version_matches
 from app.utils.badge import LOCAL_BADGE
 try:
     from app.cloud.api import UserApi
@@ -105,6 +106,10 @@ class InstallScript(QObject):
             # 4. 配置加载
             config = self._load_config(install_target_dir)
 
+            # 4.5. 兼容性校验（盒子版本门槛 + 运行条件确认）
+            self._check_box_compat(config)
+            self._confirm_requirements(config)
+
             # 5. 比对依赖变化，无变动则跳过部署
             need_deploy = self._needs_runtime_deploy(old_deps, install_target_dir, config)
             BM_LOG.debug(f"[安装流程] 脚本 {script_id} 部署判定结果: need_deploy={need_deploy}")
@@ -153,6 +158,10 @@ class InstallScript(QObject):
             # 2. 读取 config 获得 script_id
             config = self._load_config(temp_dir)
             script_id = str(config.info.id)
+
+            # 2.5. 兼容性校验（放在合并到正式目录之前，避免污染已有安装）
+            self._check_box_compat(config)
+            self._confirm_requirements(config)
 
             # 3. 合并到最终目录（保留既有环境与用户文件；失败不破坏旧版本）
             final_dir = BmTools.get_root_path() / 'BmScripts' / script_id
@@ -230,6 +239,10 @@ class InstallScript(QObject):
 
             # 3. 配置加载
             config = self._load_config(actual_script_dir)
+
+            # 3.5. 兼容性校验（盒子版本门槛 + 运行条件确认）
+            self._check_box_compat(config)
+            self._confirm_requirements(config)
 
             # 4. 环境与依赖部署 (耗时操作)
             if self._needs_runtime_deploy(old_deps, actual_script_dir, config):
@@ -611,11 +624,45 @@ class InstallScript(QObject):
         # 检查 ScriptLoadResult 的 success 标志
         if not result.success:
             # 聚合所有错误信息并抛出，由 install_from_local 的 try-except 统一捕获
-            error_details = " | ".join(result.error_messages)
-            raise BmError('install.config.read_failed')
+            error_details = " | ".join(result.error_messages) or tr("unknown error")
+            raise BmError('install.config.read_failed', detail=error_details)
 
         # 返回序列化后的 config 对象
         return result.config
+
+    def _check_box_compat(self, config):
+        """校验脚本声明的最低盒子版本；当前版本不满足时直接阻断安装。"""
+        compat = getattr(config, 'compat', None)
+        required = str(getattr(compat, 'box_version', '') or '').strip()
+        if not required:
+            return
+        current = get_app_version()
+        if version_matches(current, required):
+            return
+        BM_LOG.warning(f"盒子版本不满足脚本要求: 需要 {required}，当前 {current}")
+        raise BmError('install.box.version.unsupported',
+                      required=required, current=format_version(current))
+
+    def _confirm_requirements(self, config):
+        """脚本声明了运行条件时，安装前弹窗让用户确认；未确认则中止安装。"""
+        compat = getattr(config, 'compat', None)
+        notes = str(getattr(compat, 'notes', '') or '').strip()
+        if not notes:
+            return
+        if not self._consent_callback:
+            raise BmError('install.script.requirements_unavailable')
+        payload = {
+            'kind': 'requirements',
+            'notes': notes,
+            'script_id': str(getattr(getattr(config, 'info', None), 'id', '') or ''),
+        }
+        try:
+            allowed = bool(self._consent_callback(payload))
+        except Exception as exc:
+            BM_LOG.error(f"运行条件确认失败: {exc}")
+            allowed = False
+        if not allowed:
+            raise BmError('install.script.requirements_declined')
 
     def _deploy_runtime(self, script_dir: Path, config, script_id: str = ''):
         """部署运行环境（支持多语言扩展）"""
@@ -637,7 +684,8 @@ class InstallScript(QObject):
             self.py_deploy.create_venv(
                 script_dir=str(script_dir),
                 spec_str=config.runtime.language_version,
-                dependencies=deps
+                dependencies=deps,
+                python_dist=getattr(config.runtime, 'python_dist', 'embed')
             )
 
         if lang == 'node.js':

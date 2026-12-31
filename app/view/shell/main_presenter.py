@@ -71,9 +71,11 @@ class MainPresenter(QObject):
             from app.works import ExecuteScriptFromHotkeyWork
             worker = ExecuteScriptFromHotkeyWork(hotkey_info.id)
             worker.execute_script_signal.connect(self._handle_execute_result)
+            # 以 worker 自身为键：同一脚本连续触发时不会互相覆盖/误删引用
+            key = id(worker)
+            self._hotkey_workers[key] = worker
             worker.finished.connect(
-                lambda sid=hotkey_info.id: self._hotkey_workers.pop(sid, None))
-            self._hotkey_workers[hotkey_info.id] = worker
+                lambda k=key: self._hotkey_workers.pop(k, None))
             worker.start()
         except Exception as exc:
             BM_LOG.error(str(exc))

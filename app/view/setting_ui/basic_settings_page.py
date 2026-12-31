@@ -35,6 +35,7 @@ class BasicSettingsPage(QWidget):
         self._clean_thread = None
         self._restore_work = None
         self._restore_loading = None
+        self._migration_dialog = None
         self._wake_hotkey = ''
         self._setup_ui()
         self._connect_signals()
@@ -303,6 +304,8 @@ class BasicSettingsPage(QWidget):
         if getattr(self, 'script_auto_update_switch', None) is not None:
             self.script_auto_update_switch.setChecked(
                 bool(config.get('script_auto_update', True)))
+        self._model_storage_dir = str(config.get('model_storage_dir') or '').strip()
+        self._update_model_dir_display()
         self._last_config = dict(config)
         if getattr(self, '_data_built', False):
             self._apply_data_settings(config)
@@ -435,6 +438,28 @@ class BasicSettingsPage(QWidget):
         self.data_setting_card.addWidget(
             self.clear_log_btn, group_index=log_group.index, stretch=0)
 
+        model_dir_group = self.data_setting_card.add_group()
+        model_dir_label_row, self.model_dir_help_btn = self._make_label_with_help(
+            tr('Model Storage Directory'),
+            tr('Shared download directory for AI models. Defaults to BmPackages/BmModels; '
+               'choose another disk if models are large. Takes effect for new downloads.'))
+        self.data_setting_card.addWidget(
+            model_dir_label_row, group_index=model_dir_group.index, stretch=1)
+        self.model_dir_lineedit = XLineEdit()
+        self.model_dir_lineedit.setMinimumWidth(320)
+        self.model_dir_lineedit.setReadOnly(True)
+        self.model_dir_change_btn = XPushButton(
+            text=tr('Change'), size=XSize.SMALL, color=XColor.PRIMARY,
+            variant=XButtonVariant.FILLED)
+        model_dir_controls = QWidget()
+        model_dir_lay = QHBoxLayout(model_dir_controls)
+        model_dir_lay.setContentsMargins(0, 0, 0, 0)
+        model_dir_lay.setSpacing(8)
+        model_dir_lay.addWidget(self.model_dir_lineedit)
+        model_dir_lay.addWidget(self.model_dir_change_btn)
+        self.data_setting_card.addWidget(
+            model_dir_controls, group_index=model_dir_group.index, stretch=0)
+
         env_group = self.data_setting_card.add_group()
         self.data_setting_card.addWidget(
             XLabel(tr('Environment Variables')), group_index=env_group.index,
@@ -470,6 +495,7 @@ class BasicSettingsPage(QWidget):
             str(BmTools.get_root_path() / 'BmPackages' / 'BmCache'))
         self.data_setting_card.addWidget(
             self.cache_lineedit, group_index=cache_path_group.index, stretch=0)
+
         data_layout.addStretch(1)
         self._connect_data_signals()
         self._apply_data_settings(config or {})
@@ -485,6 +511,7 @@ class BasicSettingsPage(QWidget):
         self.restore_backup_btn.clicked.connect(self._restore_backup)
         self.check_db_btn.clicked.connect(self._check_database)
         self.clean_cache_btn.clicked.connect(self._start_clean_resources)
+        self.model_dir_change_btn.clicked.connect(self._choose_model_dir)
 
     def _apply_data_settings(self, config):
         config = config or {}
@@ -494,6 +521,8 @@ class BasicSettingsPage(QWidget):
             backup_dir = str(BmTools.get_root_path() / 'BmData' / 'backups')
         self._auto_backup_dir = backup_dir
         self._update_auto_backup_dir_display()
+        self._model_storage_dir = str(config.get('model_storage_dir') or '').strip()
+        self._update_model_dir_display()
 
     def _on_debug_mode_clicked(self, checked: bool):
         from app.utils.log_manager import async_logger_manager
@@ -584,6 +613,136 @@ class BasicSettingsPage(QWidget):
             self.presenter.update_setting(False, name='auto_backup_enabled')
             self._update_auto_backup_dir_display()
 
+    def _update_model_dir_display(self):
+        lineedit = getattr(self, 'model_dir_lineedit', None)
+        if lineedit is None:
+            return
+        path = self._model_storage_dir or str(self._default_model_dir())
+        lineedit.setText(path)
+        lineedit.setToolTip(path)
+
+    @staticmethod
+    def _default_model_dir():
+        from pathlib import Path
+        return BmTools.get_root_path() / 'BmPackages' / 'BmModels'
+
+    def _save_model_dir(self, value: str):
+        self.presenter.update_setting(value, name='model_storage_dir')
+        self._model_storage_dir = str(value or '').strip()
+        self._update_model_dir_display()
+
+    def _validate_model_dir(self, target) -> str:
+        from pathlib import Path
+        try:
+            target = Path(target)
+            target.mkdir(parents=True, exist_ok=True)
+            probe = target / '.bm_write_test'
+            probe.write_text('ok', encoding='utf-8')
+            probe.unlink()
+            return ''
+        except Exception as exc:
+            return XI18N.x_tr('Directory is not writable: %1').replace('%1', str(exc))
+
+    def _choose_model_dir(self) -> bool:
+        from pathlib import Path
+        current = self._model_storage_dir or str(self._default_model_dir())
+        path = QFileDialog.getExistingDirectory(
+            self.window(), tr('Model Storage Directory'), current)
+        if not path:
+            return False
+        return self._apply_model_dir_change(path)
+
+    def _apply_model_dir_change(self, new_value: str) -> bool:
+        """切换或重置模型目录：已有模型时弹模态确认，可迁移到新目录。"""
+        import shutil
+        from pathlib import Path
+        from app.servers.models.model_manager import (
+            ModelManager, configured_model_root, get_download_service)
+
+        old_root = configured_model_root()
+        target_value = str(new_value or '').strip()
+        target_root = (Path(target_value) if target_value
+                       else Path(self._default_model_dir()))
+        try:
+            old_res = old_root.resolve()
+            target_res = target_root.resolve()
+        except OSError as exc:
+            BmNotify().show_error_notify(str(exc), in_window=True)
+            return False
+        if old_res == target_res:
+            self._update_model_dir_display()
+            return False
+        err = self._validate_model_dir(target_root)
+        if err:
+            BmNotify().show_error_notify(err, in_window=True)
+            return False
+
+        if get_download_service().has_active():
+            XMessageBox.information(
+                self, tr('Migrate Models'),
+                tr('Models are downloading in progress. Wait for completion or '
+                   'cancel the download before switching directories.'))
+            return False
+
+        manager = ModelManager()
+        try:
+            manager.record_model_root(old_root)
+            manager.record_model_root(target_root)
+        except Exception:
+            pass
+        models = manager.list_managed_models(old_root)
+        default_res = Path(self._default_model_dir()).resolve()
+        save_value = '' if target_res == default_res else str(target_res)
+        if not models:
+            self._save_model_dir(save_value)
+            return True
+
+        try:
+            free_bytes = shutil.disk_usage(target_root).free
+        except OSError:
+            free_bytes = 0
+        cross_bytes = 0
+        for item in models:
+            try:
+                if not ModelManager._same_volume(Path(item['path']), target_root):
+                    cross_bytes += int(item.get('bytes') or 0)
+            except Exception:
+                cross_bytes += int(item.get('bytes') or 0)
+        block_reason = ''
+        if cross_bytes > 0 and free_bytes < cross_bytes:
+            block_reason = (XI18N.x_tr('Target disk space is insufficient: '
+                                       'need about %1, available %2')
+                            .replace('%1', self._format_size(cross_bytes))
+                            .replace('%2', self._format_size(free_bytes)))
+
+        from .model_migration_dialog import (ModelMigrationChoiceDialog,
+                                              ModelMigrationDialog)
+        self.model_dir_change_btn.setEnabled(False)
+        try:
+            choice_dlg = ModelMigrationChoiceDialog(
+                old_root, target_root, models, free_bytes=free_bytes,
+                block_reason=block_reason, parent=self.window())
+            choice_dlg.exec()
+            choice = choice_dlg.choice
+            if not choice or choice == 'cancel':
+                return False
+            if choice == 'later':
+                self._save_model_dir(save_value)
+                return True
+            migrate_dlg = ModelMigrationDialog(
+                old_root, target_root, models, parent=self.window())
+            self._migration_dialog = migrate_dlg
+            try:
+                migrate_dlg.exec()
+                if migrate_dlg.should_switch:
+                    self._save_model_dir(save_value)
+                    return True
+                return False
+            finally:
+                self._migration_dialog = None
+        finally:
+            self.model_dir_change_btn.setEnabled(True)
+
     def _export_backup(self):
         from datetime import datetime
         from pathlib import Path
@@ -646,13 +805,22 @@ class BasicSettingsPage(QWidget):
                 in_window=True)
 
     def _on_restore_consent(self, payload):
+        allow, remember = False, False
         try:
-            from app.view.script_ui.binary_consent_dialog import BinaryConsentDialog
-            dialog = BinaryConsentDialog(payload, parent=self.window())
-            dialog.exec()
-            allow, remember = dialog.get_result()
+            if str(payload.get('kind') or '') == 'requirements':
+                from app.view.script_ui.requirement_dialog import (
+                    ScriptRequirementDialog)
+                dialog = ScriptRequirementDialog(payload, parent=self.window())
+                dialog.exec()
+                allow = bool(dialog.get_result())
+                remember = False
+            else:
+                from app.view.script_ui.binary_consent_dialog import BinaryConsentDialog
+                dialog = BinaryConsentDialog(payload, parent=self.window())
+                dialog.exec()
+                allow, remember = dialog.get_result()
         except Exception as exc:
-            BM_LOG.error(f"恢复备份二进制确认弹窗异常: {exc}")
+            BM_LOG.error(f"恢复备份确认弹窗异常: {exc}")
             allow, remember = False, False
         payload['_result'] = {'allow': allow, 'remember': remember}
         event = payload.get('_event')
@@ -711,6 +879,14 @@ class BasicSettingsPage(QWidget):
             pass
 
     def shutdown(self):
+        dlg = getattr(self, '_migration_dialog', None)
+        self._migration_dialog = None
+        if dlg is not None:
+            try:
+                dlg.stop_and_wait()
+                dlg.close()
+            except RuntimeError:
+                pass
         works = [self._scan_thread, self._clean_thread, self._restore_work]
         self._scan_thread = None
         self._clean_thread = None

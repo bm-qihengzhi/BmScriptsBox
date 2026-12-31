@@ -4,56 +4,77 @@ Email: bmscriptsbox@163.com
 SPDX-License-Identifier: MIT
 SPDX-License-Identifier: LicenseRef-Commons-Clause
 """
-import os
 import fnmatch
+import os
 from pathlib import Path
+from urllib.parse import quote
 
 from app.utils import BM_LOG
+from .http_transfer import (DownloadError, download_file_list)
 
 
 class HuggingFaceDownloader:
-    """HuggingFace 模型下载器 — 基于 huggingface_hub SDK"""
+    """HuggingFace 模型下载器 — 保留镜像端点，支持 Range 断点续传与字节进度"""
 
     def download(self, model, dest_dir: Path,
-                 progress_cb, cancel_check, progress_emitter=None) -> bool:
-        # 设置 HF 镜像源（国内用户加速），必须在 import huggingface_hub 之前
-        os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+                 progress_cb, cancel_check, progress_emitter=None) -> dict:
+        # 保留国内镜像链路：显式使用 HF_ENDPOINT / hf-mirror.com，不裸连 huggingface.co
+        endpoint = (os.environ.get('HF_ENDPOINT') or
+                    'https://hf-mirror.com').rstrip('/')
+        revision = (getattr(model, 'revision', '') or 'main').strip() or 'main'
 
-        from huggingface_hub import list_repo_files, hf_hub_url
-        from app.servers.packages.download import XDownLoad
+        from huggingface_hub import HfApi
 
-        # 1. 获取文件列表
-        BM_LOG.info(f"[HF] 列出 {model.repo_id} 文件列表 ...")
-        all_files = list_repo_files(model.repo_id)
+        api = HfApi(endpoint=endpoint)
+        BM_LOG.info(
+            f"[HF] 列出 {model.repo_id} 文件列表 "
+            f"(endpoint={endpoint}, revision={revision}) ...")
+        file_meta = {}
+        try:
+            info = api.model_info(model.repo_id, revision=revision,
+                                  files_metadata=True)
+            for sibling in (getattr(info, 'siblings', None) or []):
+                rfilename = getattr(sibling, 'rfilename', None)
+                if not rfilename:
+                    continue
+                size = getattr(sibling, 'size', None)
+                lfs = getattr(sibling, 'lfs', None)
+                sha = None
+                if lfs is not None:
+                    if isinstance(lfs, dict):
+                        sha = lfs.get('sha256')
+                        if size is None:
+                            size = lfs.get('size')
+                    else:
+                        sha = getattr(lfs, 'sha256', None)
+                        if size is None:
+                            size = getattr(lfs, 'size', None)
+                # 仅使用 LFS 的 sha256 做校验，blob_id 是 git sha1 不能当 sha256
+                file_meta[rfilename] = {
+                    'size': int(size) if isinstance(size, (int, float)) else None,
+                    'sha256': str(sha) if sha else None,
+                }
+        except Exception as exc:
+            BM_LOG.warning(f"[HF] 获取模型元数据失败，退回文件列表: {exc}")
+            for name in api.list_repo_files(model.repo_id, revision=revision):
+                file_meta[name] = {'size': None, 'sha256': None}
 
-        # 2. 按 files 模式过滤
-        target_files = self._filter_files(all_files, model.files)
-        BM_LOG.info(f"[HF] 需要下载 {len(target_files)} 个文件")
+        target_files = self._filter_files(list(file_meta.keys()), model.files)
+        if not target_files:
+            raise DownloadError('not_found',
+                                f'模型 {model.repo_id} 没有匹配的文件',
+                                retryable=False)
+        BM_LOG.info(f"[HF] 需要下载 {len(target_files)} 个文件 (镜像: {endpoint})")
 
-        # 3. 用 XDownLoad 逐个下载（带实时进度信号）
-        total = len(target_files)
-        for i, fname in enumerate(target_files, 1):
-            if cancel_check():
-                BM_LOG.info("[HF] 下载已取消")
-                return False
-
-            file_url = hf_hub_url(repo_id=model.repo_id, filename=fname)
-            save_dir = dest_dir / Path(fname).parent
-            save_dir.mkdir(parents=True, exist_ok=True)
-
-            BM_LOG.debug(f"[HF] 下载 ({i}/{total}): {fname}")
-            try:
-                xd = XDownLoad()
-                if progress_emitter:
-                    xd.download_progress.connect(progress_emitter)
-                xd.download(file_url, str(save_dir))
-            except Exception as e:
-                BM_LOG.warning(f"[HF] 文件 {fname} 下载失败: {e}")
-                raise
-
-            progress_cb(i, total, fname)
-
-        return True
+        return download_file_list(
+            source='huggingface', endpoint=endpoint, repo_id=model.repo_id,
+            revision=revision, target_files=target_files, file_meta=file_meta,
+            dest_dir=Path(dest_dir), progress_cb=progress_cb,
+            cancel_check=cancel_check,
+            url_builder=lambda fname: (
+                f"{endpoint}/{model.repo_id}/resolve/{quote(revision, safe='')}/"
+                f"{quote(fname, safe='/')}"),
+        )
 
     def _filter_files(self, files: list, patterns: list) -> list:
         if patterns == ["*"]:

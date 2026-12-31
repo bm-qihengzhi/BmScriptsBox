@@ -60,6 +60,11 @@ terminal = "always"               # 终端模式（选填，建议始终显式�
 concurrency = "single"            # 并发策略：single（默认）/ forward（GUI 转发）
 binaries = [{name = "7zip"}]      # 依赖的外部二进制工具（选填）
 
+# ====== 2.5 兼容性要求 ======
+[bmscriptsbox.compat]
+box_version = ">=2.4.3"          # 最低盒子版本，不满足则拒绝安装（选填）
+notes = "需要 32G 内存"            # 运行条件说明，安装前弹窗确认（选填）
+
 # ====== 3. 触发器配置 ======
 [bmscriptsbox.triggers]
 
@@ -118,6 +123,7 @@ enabled = true                                  # 声明：运行本脚本前自
 source = "huggingface"                               # 模型下载源：huggingface / modelscope
 repo_id = "tencent/Hy-MT2-1.8B-1.25Bit-GGUF"         # 模型 repo_id，网页上可复制
 files = ["Hy-MT2-1.8B-1.25Bit.gguf"]                 # 需要下载的模型文件，可多个
+revision = "master"                                  # 可选：分支、标签或 commit
 
 # ====== 12. 工作流配置（🚧 预留，见下方说明） ======
 [bmscriptsbox.workflow]
@@ -225,6 +231,25 @@ concurrency = "forward"
 ## 脚本依赖 `[[bmscriptsbox.dependencies]]`
 
 详见 [脚本联动](./script-linking)。
+
+---
+
+## 兼容性要求 `[bmscriptsbox.compat]`
+
+声明本脚本对**盒子版本**和**运行环境**的要求，安装时由盒子检查：
+
+```toml
+[bmscriptsbox.compat]
+box_version = ">=2.4.3"      # 可选：要求的最低盒子版本
+notes = "需要 32G 内存与 NVIDIA 显卡（RTX 3090 及以上）"   # 可选：运行条件说明
+```
+
+| 字段 | 类型 | 必填 | 说明 |
+| --- | --- | --- | --- |
+| `box_version` | 字符串 | 否 | 要求的最低盒子版本，如 `">=2.4.3"`；当前盒子版本不满足时**直接拒绝安装**并提示先升级 |
+| `notes` | 字符串 | 否 | 运行条件说明（自由文案）；声明后安装前会弹窗展示，用户确认后才继续安装 |
+
+两段都可省略：不写 `box_version` 表示不限制盒子版本；不写 `notes` 则安装时不会弹窗打扰用户。
 
 ---
 

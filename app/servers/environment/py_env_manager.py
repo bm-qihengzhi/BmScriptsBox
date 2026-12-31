@@ -5,18 +5,140 @@ SPDX-License-Identifier: MIT
 SPDX-License-Identifier: LicenseRef-Commons-Clause
 """
 import os
+import re
 import time
 import shutil
 import subprocess
 import threading
+import tomllib
 from pathlib import Path
 from typing import Optional, Tuple, List
+
+import requests
 from PySide6.QtCore import QObject, Signal, QCoreApplication
 
 from xsideui import XI18N
 
 from app.utils import BmError, BM_LOG, BmTools
-from app.servers.packages import PackagesManager
+from app.servers.packages import PackagesManager, PYTORCH_VARIANTS
+
+TORCH_DEP_PACKAGES = {'torch', 'torchvision', 'torchaudio', 'torchtext',
+                       'torch-tensorrt', 'xformers'}
+# PEP 508 直链依赖：`包名 @ https://.../xxx.whl`
+DIRECT_URL_PATTERN = re.compile(r'^\s*([A-Za-z0-9_.-]+)\s*@\s*(https?://\S+)\s*$')
+
+# 镜像源健康度缓存：{url: (探测时间, 是否可用)}
+_INDEX_HEALTH_TTL = 600
+_index_health_cache: dict = {}
+
+
+def check_index_health(index_url: str) -> bool:
+    """探测镜像源的 simple 索引是否可用（返回 200 且是包列表页）。
+
+    部分镜像（如清华）对特定网段返回 403 风控页，uv 会把这种响应当成
+    「索引里没有这个包」，从而误报“某包在注册表不存在”且不会换源。
+    这里提前探测并跳过失效源，避免整轮解析白跑。
+    """
+    url = (index_url or '').strip().rstrip('/')
+    if not url:
+        return False
+    now = time.time()
+    cached = _index_health_cache.get(url)
+    if cached and now - cached[0] < _INDEX_HEALTH_TTL:
+        return cached[1]
+    ok = False
+    try:
+        resp = requests.get(f'{url}/pip/', timeout=8,
+                             headers={'User-Agent': 'uv/0.12.0'})
+        ok = resp.status_code == 200 and 'pip-' in resp.text
+    except Exception as exc:
+        BM_LOG.warning(f"镜像源探测失败 {url}: {exc}")
+        ok = False
+    _index_health_cache[url] = (now, ok)
+    if not ok:
+        BM_LOG.warning(f"镜像源不可用，已跳过: {url}")
+    return ok
+
+
+def select_healthy_sources(chain, start: int = 0) -> Tuple[list, list]:
+    """从回退链中挑出可用的镜像源，返回 (可用列表, 跳过列表)。
+
+    可用列表元素为 (offset, label, url)，跳过列表元素为 (label, url)。
+    """
+    healthy, skipped = [], []
+    for offset in range(start, len(chain)):
+        label, url = chain[offset]
+        if check_index_health(url):
+            healthy.append((offset, label, url))
+        else:
+            skipped.append((label, url))
+    return healthy, skipped
+
+
+def collect_direct_url_dependencies(script_dir) -> list:
+    """收集脚本 pyproject.toml 中形如 `name @ https://...` 的直链依赖。
+
+    返回 [{'name': 包名, 'url': 直链地址}]；解析失败或没有直链依赖时返回空列表。
+    """
+    pyproject = Path(script_dir) / 'pyproject.toml'
+    try:
+        with open(pyproject, 'rb') as f:
+            data = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError):
+        return []
+    project = data.get('project') or {}
+    deps = project.get('dependencies') or []
+    if not isinstance(deps, list):
+        return []
+    result = []
+    for spec in deps:
+        if not isinstance(spec, str):
+            continue
+        match = DIRECT_URL_PATTERN.match(spec)
+        if match:
+            result.append({'name': match.group(1), 'url': match.group(2)})
+    return result
+
+
+def detect_pytorch_variant(script_dir) -> Optional[str]:
+    """从脚本 pyproject.toml 的 torch 系列依赖本地版本后缀解析 CUDA/CPU 变体。
+
+    例：torch==2.9.1+cu126 -> "cu126"；torch==2.9.1+cpu -> "cpu"；
+    普通 torch、未启用 extras、未知或冲突后缀均返回 None（退回普通 PyPI 回退链），
+    不中断依赖安装。
+    """
+    pyproject = Path(script_dir) / 'pyproject.toml'
+    try:
+        with open(pyproject, 'rb') as f:
+            data = tomllib.load(f)
+    except (OSError, tomllib.TOMLDecodeError):
+        return None
+    project = data.get('project') or {}
+    deps = project.get('dependencies') or []
+    if not isinstance(deps, list):
+        return None
+    variants = set()
+    for spec in deps:
+        if not isinstance(spec, str):
+            continue
+        text = spec.strip().split(';', 1)[0]
+        match = re.match(r'^([A-Za-z0-9_.-]+)', text)
+        if not match:
+            continue
+        name = match.group(1).lower().replace('_', '-')
+        if name not in TORCH_DEP_PACKAGES:
+            continue
+        suffix = re.search(r'\+([A-Za-z0-9]+)', text)
+        if not suffix:
+            continue
+        variant = suffix.group(1).lower()
+        if variant not in PYTORCH_VARIANTS:
+            return None
+        variants.add(variant)
+    if len(variants) > 1:
+        return None
+    return next(iter(variants)) if variants else None
+
 
 class PyEnvManager(QObject):
     """
@@ -41,9 +163,12 @@ class PyEnvManager(QObject):
     # --- 核心主流程 ---
 
     def create_venv(self, script_dir: str, spec_str: str = ">=3.8",
-                    dependencies: list = None, timeout: int = 120) -> bool:
+                    dependencies: list = None, timeout: int = 120,
+                    python_dist: str = 'embed') -> bool:
         """
         为脚本创建虚拟环境（主控逻辑）
+
+        python_dist: 'embed'（默认，官方 embeddable 精简版）| 'full'（完整 CPython）
         """
         venv_path = Path(script_dir) / self.VENV_NAME
 
@@ -53,7 +178,7 @@ class PyEnvManager(QObject):
 
             # 2. 准备基础工具路径
             self.uv_path = self._get_uv_path()
-            self.python_path = self._get_python_path(spec_str)
+            self.python_path = self._get_python_path(spec_str, python_dist)
 
             if not dependencies:
                 BM_LOG.info(f"脚本 {script_dir} 无第三方依赖，跳过环境创建")
@@ -106,31 +231,72 @@ class PyEnvManager(QObject):
         chain = getattr(self.package, 'PIP_INDEX_CHAIN', ())
         start = self._index_start_offset(chain)
         last_error = None
+        try:
+            pytorch_variant = detect_pytorch_variant(script_path)
+        except ValueError as exc:
+            BM_LOG.error(f"解析 PyTorch 依赖版本失败: {exc}")
+            self._emit_progress(str(exc), False)
+            raise RuntimeError(str(exc)) from exc
 
-        for offset in range(start, len(chain)):
-            label, url = chain[offset]
-            if offset > start:
-                self._emit_progress(f"镜像源不可用，正在切换到 {label}...")
-            self.package.set_uv_index(url)
-            try:
-                self._run_uv_streaming(cmd_args, script_path,
-                                       XI18N.x_tr("Sync dependencies"), timeout)
-            except Exception as exc:
-                last_error = exc
-                if offset == len(chain) - 1 or not self._is_mirror_error():
-                    raise
-                BM_LOG.warning(f"依赖同步失败（{label}），尝试下一个源: {exc}")
-                continue
+        # 先探测镜像源健康度：失效源（风控页/限流）直接跳过，
+        # 否则 uv 会把它当空索引，误报“某包在注册表不存在”
+        candidates, skipped = select_healthy_sources(chain, start)
+        if not candidates:
+            # 上次成功的源已失效时，回退到整条链重新挑选
+            candidates, skipped = select_healthy_sources(chain, 0)
+        for label, url in skipped:
+            self._emit_progress(f"镜像源不可用，已跳过：{label}")
+        if not candidates:
+            msg = '所有镜像源均不可用，请检查网络或稍后重试'
+            self._emit_progress(msg, False)
+            raise RuntimeError(msg)
 
-            self._last_good_index = offset
-            if offset != 0:
-                BM_LOG.info(f"已切换到可用源: {label} ({url})")
-            self._emit_progress("依赖包安装完成")
-            return True
+        try:
+            for index, (offset, label, url) in enumerate(candidates):
+                if index > 0:
+                    self._emit_progress(f"镜像源不可用，正在切换到 {label}...")
+                self.package.set_uv_index(url, pytorch_variant=pytorch_variant)
+                try:
+                    self._run_uv_streaming(cmd_args, script_path,
+                                           XI18N.x_tr("Sync dependencies"), timeout)
+                except Exception as exc:
+                    last_error = exc
+                    mirror_bad = self._is_mirror_error()
+                    if not mirror_bad and self._is_resolution_error():
+                        # 解析失败可能是索引返回了非索引内容，再复核一次源健康度
+                        mirror_bad = not check_index_health(url)
+                    if index == len(candidates) - 1 or not mirror_bad:
+                        raise
+                    BM_LOG.warning(f"依赖同步失败（{label}），尝试下一个源: {exc}")
+                    continue
+
+                self._last_good_index = offset
+                if offset != 0:
+                    BM_LOG.info(f"已切换到可用源: {label} ({url})")
+                self._emit_progress("依赖包安装完成")
+                return True
+        except Exception as exc:
+            hint = self._direct_url_hint(script_path)
+            if hint:
+                BM_LOG.warning(f"依赖安装失败（直链依赖提示）: {hint}")
+                raise RuntimeError(f"{exc}\n{hint}") from exc
+            raise
 
         if last_error is not None:
             raise last_error
         return False
+
+    @staticmethod
+    def _direct_url_hint(script_path) -> str:
+        """直链依赖失败时给出可操作提示（uv 直连下载，盒子代理不参与）"""
+        direct = collect_direct_url_dependencies(script_path)
+        if not direct:
+            return ''
+        names = ', '.join(sorted({item['name'] for item in direct}))
+        return XI18N.x_tr(
+            "Detected direct-URL dependency (%1): it is downloaded directly by uv, "
+            "so the box proxy does not apply. If the download is too slow or fails, "
+            "use a faster mirror URL or retry later.").replace('%1', names)
 
     _last_good_index = 0
 
@@ -153,13 +319,29 @@ class PyEnvManager(QObject):
         return min(getattr(self, '_last_good_index', 0), len(chain) - 1)
 
     def _is_mirror_error(self) -> bool:
-        """判断上次 uv 失败是否属于"镜像不可用"（限流/拒连），这类才值得换源"""
+        """判断上次 uv 失败是否属于"镜像不可用"（限流/拒连/风控页），这类才值得换源"""
         text = (getattr(self, '_last_uv_error', '') or '').lower()
         if not text:
             return False
         markers = ('403', 'forbidden', '429', 'too many requests',
-                   'access denied', 'connection reset', 'connection aborted',
+                   'access denied', 'denied access', 'access to this page',
+                   'captcha', 'unusual traffic', 'security check',
+                   'human verification', 'blocked',
+                   'connection reset', 'connection aborted',
                    'eof occurred', 'sslerror')
+        return any(m in text for m in markers)
+
+    def _is_resolution_error(self) -> bool:
+        """判断上次 uv 失败是否属于"解析不出依赖"。
+
+        uv 遇到坏索引会报 “Because xxx was not found in the package registry”，
+        与「包真的不存在」文本相同，需要结合镜像健康度区分。
+        """
+        text = (getattr(self, '_last_uv_error', '') or '').lower()
+        if not text:
+            return False
+        markers = ('no solution found', 'not found in the package registry',
+                   'was not found in the package registry')
         return any(m in text for m in markers)
 
     def _clean_uv_build_cache(self, cwd: Path):
@@ -301,8 +483,9 @@ class PyEnvManager(QObject):
     def _get_uv_path(self) -> str:
         return self.package.get_uv()
 
-    def _get_python_path(self, spec_str: str) -> str:
-        return self.package.get_python(version_requirement=spec_str)
+    def _get_python_path(self, spec_str: str, python_dist: str = 'embed') -> str:
+        return self.package.get_python(version_requirement=spec_str,
+                                        python_dist=python_dist)
 
     @staticmethod
     def _should_forward_uv_line(line: str) -> bool:
@@ -322,6 +505,7 @@ class PyEnvManager(QObject):
         """
         流式运行 uv 子进程，逐行读取 stderr 并发射进度信号
         """
+        self._last_uv_error = ''
         if not self.uv_path:
             self.uv_path = self._get_uv_path()
 

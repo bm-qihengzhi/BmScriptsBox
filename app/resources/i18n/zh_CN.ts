@@ -1919,8 +1919,23 @@
         <translation>%(file)s 不是有效的 JSON</translation>
     </message>
     <message>
-        <source>Failed to read the script config</source>
-        <translation>脚本配置读取失败</translation>
+        <source>Failed to read the script config: %(detail)s</source>
+        <translation>脚本配置读取失败：%(detail)s</translation>
+    </message>
+    <message>
+        <location filename="servers/scripts/script_install.py"/>
+        <source>This script requires BmScriptsBox %(required)s (current version %(current)s); please update the app and install again</source>
+        <translation>该脚本要求不忙盒子版本 %(required)s（当前版本 %(current)s），请先升级盒子再安装</translation>
+    </message>
+    <message>
+        <location filename="servers/scripts/script_install.py"/>
+        <source>Installation was cancelled because the running conditions were not confirmed</source>
+        <translation>未确认脚本的运行条件，安装已取消</translation>
+    </message>
+    <message>
+        <location filename="servers/scripts/script_install.py"/>
+        <source>Cannot confirm the running conditions of the script without a dialog</source>
+        <translation>没有确认界面，无法确认脚本的运行条件</translation>
     </message>
     <message>
         <source>Circular script dependency: %(script_id)s</source>
@@ -2045,6 +2060,11 @@
     <message>
         <source>Sync dependencies</source>
         <translation>依赖同步</translation>
+    </message>
+    <message>
+        <location filename="servers/environment/py_env_manager.py"/>
+        <source>Detected direct-URL dependency (%1): it is downloaded directly by uv, so the box proxy does not apply. If the download is too slow or fails, use a faster mirror URL or retry later.</source>
+        <translation>检测到直链依赖（%1）：该依赖由 uv 直接联网下载，盒子的代理镜像不生效；若下载过慢或失败，请改用更快的镜像直链地址，或稍后重试。</translation>
     </message>
     <message>
         <source>Create virtual environment</source>
@@ -3515,6 +3535,166 @@ Running scripts are skipped and local scripts are never updated.</source>
         <location filename="view/update_ui/update_win_disp.py"/>
         <source>Check your network and try again</source>
         <translation>请检查网络后重试</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Model Storage Directory</source>
+        <translation>模型存储目录</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Shared download directory for AI models. Defaults to BmPackages/BmModels; choose another disk if models are large. Takes effect for new downloads.</source>
+        <translation>共享的 AI 模型下载目录，默认在 BmPackages/BmModels；模型较大时可换到其他磁盘，修改后对之后的新下载生效。</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Directory is not writable: %1</source>
+        <translation>目录不可写：%1</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/basic_settings_page.py"/>
+        <source>Change</source>
+        <translation>更改</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/requirement_dialog.py"/>
+        <source>Script Requirements</source>
+        <translation>脚本运行条件</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/requirement_dialog.py"/>
+        <source>The script author declared the following requirements:</source>
+        <translation>脚本作者声明了以下运行条件：</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/requirement_dialog.py"/>
+        <source>Please make sure your device meets them before installing.</source>
+        <translation>请确认当前设备满足这些条件后再继续安装。</translation>
+    </message>
+    <message>
+        <location filename="view/script_ui/requirement_dialog.py"/>
+        <source>Continue Installing</source>
+        <translation>继续安装</translation>
+    </message>
+    <message>
+        <location filename="servers/scripts/script_install.py"/>
+        <source>unknown error</source>
+        <translation>未知错误</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Migrate Models</source>
+        <translation>迁移模型</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Models are downloading in progress. Wait for completion or cancel the download before switching directories.</source>
+        <translation>有模型下载任务进行中，请等待完成或取消下载后再切换模型目录。</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Target disk space is insufficient: need about %1, available %2</source>
+        <translation>目标磁盘空间不足：需要约 %1，可用 %2</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Migrating models...</source>
+        <translation>正在迁移模型…</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Preparing...</source>
+        <translation>准备中…</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Migration finished with errors</source>
+        <translation>迁移完成，但存在未处理的问题</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Choose how to handle existing models:</source>
+        <translation>请选择如何处理已有模型：</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Migrate and Switch</source>
+        <translation>迁移并切换</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Only Affect New Downloads</source>
+        <translation>仅影响后续下载</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Retry Failed</source>
+        <translation>重试失败项</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Keep Old and Continue</source>
+        <translation>保留旧目录并继续</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Migration cancelled</source>
+        <translation>已取消迁移</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Migration complete</source>
+        <translation>迁移完成</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Migration failed</source>
+        <translation>迁移失败</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Old directory is kept for failed items; choose how to continue:</source>
+        <translation>失败项已保留旧目录，请选择后续操作：</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Old directory: %1</source>
+        <translation>旧目录：%1</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>New directory: %1</source>
+        <translation>新目录：%1</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Migration complete: %1 models moved</source>
+        <translation>迁移完成：已迁移 %1 个模型</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Skipped models: %1</source>
+        <translation>已跳过模型：%1</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Conflict: %1 - %2</source>
+        <translation>冲突：%1 - %2</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Failed: %1 - %2 (old directory kept)</source>
+        <translation>失败：%1 - %2（已保留旧目录）</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Detected %1 models, total %2; target disk free %3</source>
+        <translation>检测到 %1 个模型，共 %2；目标磁盘可用 %3</translation>
+    </message>
+    <message>
+        <location filename="view/setting_ui/model_migration_dialog.py"/>
+        <source>Migrating %1 (%2/%3)</source>
+        <translation>正在迁移 %1（%2/%3）</translation>
     </message>
 </context>
 </TS>

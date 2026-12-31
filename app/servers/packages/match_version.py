@@ -81,7 +81,7 @@ class VersionMatcher:
                         continue
 
             # B. Python / Tkinter 策略：锁定 Major.Minor (如 3.8 或 3.10)
-            elif series_match and pkg_lower in ['python', 'tkinter']:
+            elif series_match and pkg_lower in ['python', 'tkinter', 'cpython']:
                 core_strategy_triggered = True
                 target_major = int(series_match.group(1))
                 target_minor = int(series_match.group(2)) if series_match.group(2) else None
@@ -194,7 +194,7 @@ class VersionMatcher:
                         continue
 
             # B. Python / Tkinter 策略：锁定 Major.Minor (前两位锁定)
-            elif series_match and pkg_lower in ['python', 'tkinter']:
+            elif series_match and pkg_lower in ['python', 'tkinter', 'cpython']:
                 core_strategy_triggered = True
                 target_major = int(series_match.group(1))
                 target_minor = int(series_match.group(2)) if series_match.group(2) else None

@@ -175,6 +175,9 @@ class TomlManager:
             "description": "参数描述",
             "secret": "是否敏感参数",
             "node": "可作为节点",
+            "compat": "兼容性要求",
+            "box_version": "最低盒子版本",
+            "notes": "运行条件说明",
             "enabled": "是否启用"
         }
 

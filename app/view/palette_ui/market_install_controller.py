@@ -132,6 +132,12 @@ class MarketInstallController(QObject):
             self.finished.emit(item_id, False, msg)
 
     def _ask_consent(self, payload):
+        if str(payload.get('kind') or '') == 'requirements':
+            from app.view.script_ui.requirement_dialog import (
+                ScriptRequirementDialog)
+            dialog = ScriptRequirementDialog(payload, parent=self._parent_widget)
+            dialog.exec()
+            return dialog.get_result(), False
         from app.view.script_ui.binary_consent_dialog import (
             BinaryConsentDialog)
         dialog = BinaryConsentDialog(payload, parent=self._parent_widget)

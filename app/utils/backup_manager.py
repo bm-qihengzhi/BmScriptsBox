@@ -38,7 +38,7 @@ PORTABLE_CONFIG_FIELDS = (
     'mouse_middle', 'shortcut_key_rouse', 'shortcut_key_wake',
     'desktop_inform', 'start_to_tray', 'default_panel', 'http_port',
     'auto_backup_enabled', 'auto_backup_dir', 'script_auto_update',
-    'script_categories', 'debug_mode',
+    'script_categories', 'debug_mode', 'model_storage_dir',
 )
 PORTABLE_CONFIGS_JSON_KEYS = ('LANGUAGE', 'PROXIES')
 
@@ -48,11 +48,10 @@ def _now() -> datetime:
 
 
 def get_app_version() -> str:
+    """当前盒子版本号（源码态读 pyproject.toml，发布态读 version.json）"""
     try:
-        path = BmTools.get_resources_path() / 'version.json'
-        if path.exists():
-            data = json.loads(path.read_text(encoding='utf-8'))
-            return str(data.get('version') or '')
+        from app.utils.app_version import get_app_version as _get_version
+        return _get_version()
     except Exception:
         pass
     return ''
@@ -392,7 +391,7 @@ def _default_uninstall_script(script_id: str):
     from app.data import ScriptDatabase
     from app.data.database import TaskDatabase
     from app.servers.context import ContextManager
-    from app.servers.monitor import HotkeyManager
+    from app.servers.monitor import get_hotkey_manager
     from app.utils import BmTools
 
     ScriptDatabase.delete_script(script_id)
@@ -405,7 +404,7 @@ def _default_uninstall_script(script_id: str):
     except Exception as exc:
         BM_LOG.warning(f"同步卸载清理任务失败 {script_id}: {exc}")
     try:
-        HotkeyManager().reload_hotkeys()
+        get_hotkey_manager().reload_hotkeys()
     except Exception as exc:
         BM_LOG.warning(f"同步卸载重载热键失败 {script_id}: {exc}")
     script_dir = BmTools.get_script_dir_path(script_id)

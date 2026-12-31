@@ -14,6 +14,7 @@ import uuid
 from pathlib import Path
 
 import flask
+from werkzeug.exceptions import HTTPException
 from PySide6.QtCore import QObject, Signal
 from app.data import ScriptDatabase
 from app.utils import BM_LOG, BmTools, ParameterManager
@@ -84,6 +85,7 @@ class FlaskServer:
         self._setup_local_guard()
         self._setup_open_routes()
         self._setup_closed_routes()
+        self._setup_error_handlers()
 
     def _setup_local_guard(self):
         """仅接受本机回环请求，并校验 Host / Origin / Referer 防止浏览器跨站与 DNS rebinding"""
@@ -97,7 +99,10 @@ class FlaskServer:
             val = value.strip().lower()
             if val == 'null':
                 return False
-            parts = urlsplit(val)
+            try:
+                parts = urlsplit(val)
+            except ValueError:
+                return False
             if parts.scheme not in ('http', 'https') or not parts.netloc:
                 return False
             return f"{parts.scheme}://{parts.netloc}" in allowed_origins
@@ -324,15 +329,22 @@ class FlaskServer:
                     raise ValueError("缺少必填字段: notify_type")
                 self.signals.show_notify.emit((notify_type, message, duration, show_close))
                 return flask.jsonify({"success": True}), 200
-            except Exception as e:
+            except HTTPException:
+                raise
+            except Exception:
                 return flask.jsonify({"success": False}), 500
 
         @self.app.route('/api/model/path', methods=['GET'])
         def get_model_path():
             """查询已下载 AI 模型的本地路径，供脚本加载模型时使用"""
-            repo_id = flask.request.args.get('repo_id')
+            from app.servers.models.http_transfer import validate_repo_id
+            repo_id = str(flask.request.args.get('repo_id') or '').strip()
             if not repo_id:
                 return flask.jsonify({"code": 400, "message": "缺少 repo_id 参数"}), 400
+            if not validate_repo_id(repo_id):
+                return flask.jsonify({"success": False, "code": 400,
+                                      "message": "repo_id 非法（应形如 org/name）",
+                                      "data": {}}), 400
 
             from app.servers.models import ModelManager
             path = ModelManager().get_model_path(repo_id)
@@ -340,7 +352,7 @@ class FlaskServer:
                 return flask.jsonify({"success": False,
                                       "code": 404,
                                       "message": f"模型 {repo_id} 未下载",
-                                      "data":{}}), 404
+                                      "data": {}}), 404
 
             return flask.jsonify({
                 "success": True,
@@ -351,12 +363,10 @@ class FlaskServer:
 
         @self.app.route('/api/model/download', methods=['POST'])
         def download_model():
-            """按需下载模型（同步，NDJSON 流式返回进度）
-
-            请求：{"repo_id": "...", "source": "modelscope|huggingface",
-                   "files": ["*"], "script_id": "uuid"}
-            响应：每行一个 JSON 事件（start / progress / done / error）
-            """
+            """按需下载模型：默认同步 NDJSON 流；async=true 返回 202 + job_id。"""
+            from app.servers.models.http_transfer import (
+                validate_file_patterns, validate_repo_id)
+            from app.servers.models.model_manager import get_download_service
             if not flask.request.is_json:
                 return flask.jsonify({"success": False, "code": 400,
                                       "message": "Content-Type must be application/json",
@@ -371,9 +381,17 @@ class FlaskServer:
             repo_id = str(body.get('repo_id') or '').strip()
             script_id = str(body.get('script_id') or '').strip()
             source = str(body.get('source') or 'modelscope').strip().lower()
-            raw_files = body.get('files') or ["*"]
+            revision = str(body.get('revision') or '').strip()
+            raw_files = body.get('files')
+            if raw_files is None or raw_files == []:
+                raw_files = ["*"]
+            if not isinstance(raw_files, list):
+                return flask.jsonify({"success": False, "code": 400,
+                                      "message": "files 必须是字符串数组",
+                                      "data": {}}), 400
+            files = [str(f).strip() for f in raw_files if str(f).strip()] or ["*"]
 
-            if not repo_id or '/' not in repo_id or '..' in repo_id:
+            if not validate_repo_id(repo_id):
                 return flask.jsonify({"success": False, "code": 400,
                                       "message": "repo_id 非法（应形如 org/name）",
                                       "data": {}}), 400
@@ -385,18 +403,18 @@ class FlaskServer:
                 return flask.jsonify({"success": False, "code": 400,
                                       "message": "source 只支持 modelscope / huggingface",
                                       "data": {}}), 400
-            if not isinstance(raw_files, list) or not raw_files:
-                raw_files = ["*"]
-            files = [str(f) for f in raw_files if str(f).strip()] or ["*"]
-
+            if not validate_file_patterns(files):
+                return flask.jsonify({"success": False, "code": 400,
+                                      "message": "files 包含非法路径模式",
+                                      "data": {}}), 400
             if not ScriptDatabase().get_script_by_id(script_id):
                 return flask.jsonify({"success": False, "code": 404,
                                       "message": f"脚本 {script_id} 不存在",
                                       "data": {}}), 404
 
-            models_dir = BmTools.get_root_path() / 'BmPackages' / 'BmModels'
+            from app.servers.models import ModelManager
             try:
-                models_dir.mkdir(parents=True, exist_ok=True)
+                models_dir = ModelManager().base_path
                 free_gb = shutil.disk_usage(models_dir).free / (1024 ** 3)
             except OSError as exc:
                 free_gb = 0
@@ -406,46 +424,82 @@ class FlaskServer:
                                       "message": "磁盘剩余空间不足 1GB",
                                       "data": {}}), 507
 
-            from app.servers.models import ModelManager
+            service = get_download_service()
+            if _as_bool(body.get('async')):
+                job = service.submit(repo_id, source, files, revision,
+                                     owner=script_id)
+                return flask.jsonify({
+                    "success": True, "job_id": job.job_id,
+                    "status": job.status,
+                    "data": {"job_id": job.job_id, "status": job.status},
+                }), 202
 
             def _line(payload: dict) -> str:
                 return json.dumps(payload, ensure_ascii=False) + "\n"
 
+            job = service.create_job(repo_id, source, files, revision,
+                                     owner=script_id)
+            q = job.subscribe()
+            service.start_job(job)
+
             def generate():
-                result_queue = queue.Queue()
-
-                def on_progress(done, total, fname):
-                    percent = int(done * 100 / total) if total else 0
-                    result_queue.put({"event": "progress", "done": done,
-                                      "total": total, "percent": percent,
-                                      "file": fname})
-
-                def worker():
-                    try:
-                        result = ModelManager().ensure_model(
-                            repo_id, source=source, files=files,
-                            owner=script_id, progress_cb=on_progress)
-                        result_queue.put({"event": "done", **result})
-                    except Exception as exc:
-                        BM_LOG.error(f"按需下载模型失败 {repo_id}: {exc}")
-                        result_queue.put({"event": "error", "code": 502,
-                                          "message": str(exc)})
-                    finally:
-                        result_queue.put(None)
-
-                threading.Thread(target=worker, daemon=True).start()
-                yield _line({"event": "start", "repo_id": repo_id,
-                             "source": source, "files": files})
-                while True:
-                    item = result_queue.get()
-                    if item is None:
-                        break
-                    yield _line(item)
+                flask.g._ndjson_started = True
+                try:
+                    yield _line({
+                        "event": "start", "job_id": job.job_id,
+                        "repo_id": repo_id, "source": source,
+                        "files": files, "revision": job.revision,
+                    })
+                    while True:
+                        item = q.get()
+                        yield _line(item)
+                        if item.get('event') in ('done', 'error'):
+                            break
+                except Exception as exc:
+                    BM_LOG.error(f"模型下载 NDJSON 流异常 {repo_id}: {exc}")
+                    yield _line({
+                        "event": "error", "job_id": job.job_id,
+                        "kind": "network", "code": 200,
+                        "message": "下载事件流中断，请重试",
+                        "retryable": True, "status": "failed",
+                    })
+                finally:
+                    job.unsubscribe(q)
 
             response = flask.Response(generate(), mimetype='application/x-ndjson')
             response.headers['Cache-Control'] = 'no-cache'
             response.headers['X-Accel-Buffering'] = 'no'
             return response
+
+        @self.app.route('/api/model/download/<job_id>', methods=['GET'])
+        def model_download_status(job_id: str):
+            from app.servers.models.model_manager import get_download_service
+            job = get_download_service().get(job_id)
+            if job is None:
+                return flask.jsonify({"success": False, "code": 404,
+                                      "message": "任务不存在", "data": {}}), 404
+            snap = job.snapshot()
+            return flask.jsonify({
+                "success": snap.get('status') != 'failed',
+                "code": 200,
+                "data": snap,
+            })
+
+        @self.app.route('/api/model/download/<job_id>', methods=['DELETE'])
+        def model_download_cancel(job_id: str):
+            from app.servers.models.model_manager import get_download_service
+            service = get_download_service()
+            job = service.get(job_id)
+            if job is None:
+                return flask.jsonify({"success": False, "code": 404,
+                                      "message": "任务不存在", "data": {}}), 404
+            cancelled = service.cancel(job_id)
+            return flask.jsonify({
+                "success": True,
+                "code": 200,
+                "data": {"job_id": job_id, "cancelled": cancelled,
+                         "status": job.status},
+            })
 
     def _setup_closed_routes(self):
         """可选注册闭源业务路由"""
@@ -455,6 +509,32 @@ class FlaskServer:
             BM_LOG.info("云业务接口已注册")
         except ImportError:
             pass
+
+    def _setup_error_handlers(self):
+        """把 HTTP 错误与未捕获异常统一转成 JSON，避免脚本解析到 HTML 页面"""
+        @self.app.errorhandler(HTTPException)
+        def _handle_http_exception(exc):
+            code = exc.code or 500
+            resp = flask.jsonify({
+                "success": False, "code": code,
+                "message": exc.description or "请求错误", "data": {},
+            })
+            for key, value in exc.get_headers():
+                if key.lower() not in ('content-type', 'content-length'):
+                    resp.headers[key] = value
+            return resp, code
+
+        @self.app.errorhandler(Exception)
+        def _handle_unexpected(exc):
+            if getattr(flask.g, '_ndjson_started', False):
+                # NDJSON 流已开始，交给生成器输出 error 事件，不追加 JSON 包
+                raise exc
+            BM_LOG.error(f"本地HTTP接口异常 {flask.request.method} "
+                         f"{flask.request.path}: {exc}")
+            return flask.jsonify({
+                "success": False, "code": 500,
+                "message": "服务器内部错误", "data": {},
+            }), 500
 
     @staticmethod
     def _is_allowed_temp_file(file_path: str) -> bool:

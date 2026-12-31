@@ -6,71 +6,72 @@ SPDX-License-Identifier: LicenseRef-Commons-Clause
 """
 import fnmatch
 from pathlib import Path
+from urllib.parse import quote
 
 import requests
 
-from app.servers.packages.download import XDownLoad
 from app.utils import BM_LOG
+from .http_transfer import (DownloadError, download_file_list)
 
 
 class ModelScopeDownloader:
-    """ModelScope 模型下载器 — 基于 HTTP API（零额外依赖）"""
+    """ModelScope 模型下载器 — 保留 modelscope.cn 源，支持 Range 断点续传"""
 
     def __init__(self):
         self.api_base = "https://modelscope.cn"
         self.session = requests.Session()
-        self.session.trust_env = False
+        self.session.trust_env = True
 
     def download(self, model, dest_dir: Path,
                  progress_cb, cancel_check,
-                 progress_emitter=None) -> bool:
-        # 1. 获取文件列表
-        BM_LOG.info(f"[MS] 列出 {model.repo_id} 文件列表 ...")
-        files = self._list_files(model.repo_id)
+                 progress_emitter=None) -> dict:
+        revision = (getattr(model, 'revision', '') or 'master').strip() or 'master'
+        BM_LOG.info(f"[MS] 列出 {model.repo_id} 文件列表 (revision={revision}) ...")
+        files = self._list_files(model.repo_id, revision)
 
+        file_meta = {}
         if files:
-            target_files = self._filter_files(files, model.files)
+            target_entries = self._filter_files(files, model.files)
+            for entry in target_entries:
+                fpath = entry.get('Path') or entry.get('path') or ''
+                if not fpath:
+                    continue
+                size = entry.get('Size', entry.get('size'))
+                sha = entry.get('Sha256', entry.get('sha256'))
+                file_meta[fpath] = {
+                    'size': int(size) if isinstance(size, (int, float)) else None,
+                    'sha256': str(sha) if sha else None,
+                }
+            target_files = list(file_meta.keys())
         else:
             # 列表为空但用户指定了精确文件名 → 直接尝试下载
-            BM_LOG.warning(f"[MS] 文件列表为空，尝试按文件名直接下载")
-            exact = [f for f in model.files if not set(f) & {'*', '?', '[', ']'}]
-            target_files = [{'Path': f} for f in exact] if exact else []
+            BM_LOG.warning("[MS] 文件列表为空，尝试按文件名直接下载")
+            exact = [f for f in model.files
+                     if not set(f) & {'*', '?', '[', ']'}]
+            target_files = [str(f) for f in exact] or []
+            for path in target_files:
+                file_meta[path] = {'size': None, 'sha256': None}
 
+        if not target_files:
+            raise DownloadError('not_found',
+                                f'模型 {model.repo_id} 没有匹配的文件',
+                                retryable=False)
         BM_LOG.info(f"[MS] 需要下载 {len(target_files)} 个文件")
 
-        # 2. 逐个下载
-        total = len(target_files)
-        downloaded = 0
-        for f in target_files:
-            if cancel_check():
-                BM_LOG.info("[MS] 下载已取消")
-                return False
+        return download_file_list(
+            source='modelscope', endpoint=self.api_base, repo_id=model.repo_id,
+            revision=revision, target_files=target_files, file_meta=file_meta,
+            dest_dir=Path(dest_dir), progress_cb=progress_cb,
+            cancel_check=cancel_check,
+            url_builder=lambda fpath: (
+                f"{self.api_base}/models/{model.repo_id}/resolve/"
+                f"{quote(revision, safe='')}/{quote(fpath, safe='/')}"),
+        )
 
-            file_path = f['Path']  # 如 "model.safetensors" 或 "subdir/config.json"
-            file_url = f"{self.api_base}/models/{model.repo_id}/resolve/master/{file_path}"
-
-            # 创建子目录（文件可能在子目录中）
-            save_dir = dest_dir / Path(file_path).parent
-            save_dir.mkdir(parents=True, exist_ok=True)
-
-            BM_LOG.debug(f"[MS] 下载 ({downloaded + 1}/{total}): {file_path}")
-            try:
-                xd = XDownLoad()
-                if progress_emitter:
-                    xd.download_progress.connect(progress_emitter)
-                xd.download(file_url, str(save_dir))
-            except Exception as e:
-                BM_LOG.warning(f"[MS] 文件 {file_path} 下载失败: {e}")
-                raise
-
-            downloaded += 1
-            progress_cb(downloaded, total, file_path)
-
-        return True
-
-    def _list_files(self, repo_id: str) -> list:
+    def _list_files(self, repo_id: str, revision: str = 'master') -> list:
         """调用 ModelScope API 获取文件列表"""
-        url = f"{self.api_base}/api/v1/models/{repo_id}/repo/files?Recursive=true"
+        url = (f"{self.api_base}/api/v1/models/{repo_id}/repo/files"
+               f"?Recursive=true&Revision={quote(revision, safe='')}")
         try:
             resp = self.session.get(url, timeout=15)
             resp.raise_for_status()
@@ -83,7 +84,8 @@ class ModelScopeDownloader:
             return []
         except Exception as e:
             BM_LOG.error(f"[MS] 获取文件列表失败: {e}")
-            return []
+            raise DownloadError('network', f'获取 ModelScope 文件列表失败: {e}',
+                                retryable=True) from e
 
     def _filter_files(self, files: list, patterns: list) -> list:
         if patterns == ["*"]:

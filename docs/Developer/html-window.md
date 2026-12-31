@@ -4,7 +4,7 @@ description: 盒子原生自带 HtmlInvoke（开源 WebView 命令行工具）�
 status: 稳定
 docType: how-to
 audience: 脚本开发者
-docVersion: 0.4.0
+docVersion: 0.3.0
 ---
 
 # HTML 窗口服务

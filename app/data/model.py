@@ -98,6 +98,7 @@ class Config(BaseModel):
     script_auto_update = BooleanField(default=True)  # 是否开启脚本自动更新（市场脚本静默更新）
     script_categories = TextField(default='[]')      # 自定义分类清单（JSON 数组，含暂为空的分类）
     debug_mode = BooleanField(default=False)         # 调试模式：记录 INFO 及以上日志（关闭仅 WARNING+）
+    model_storage_dir = TextField(default='')        # 模型存储根目录（空 = BmPackages/BmModels）
 
     class Meta:
         table_name = "app_config"
@@ -395,6 +396,14 @@ def ensure_tables():
         pass  # 列已存在
     if ver < 12:
         db.execute_sql("PRAGMA user_version = 12")
+    # 迁移 v13：模型存储根目录
+    try:
+        db.execute_sql(
+            "ALTER TABLE app_config ADD COLUMN model_storage_dir TEXT DEFAULT ''")
+    except Exception:
+        pass  # 列已存在
+    if ver < 13:
+        db.execute_sql("PRAGMA user_version = 13")
     if not Config.select().exists():
         Config.create(
             mouse_middle=True,
@@ -407,6 +416,7 @@ def ensure_tables():
             desktop_inform=True,
             follow_start=False,
             start_to_tray=False,
-            default_panel='search'
+            default_panel='search',
+            model_storage_dir=''
         )
     _tables_initialized = True

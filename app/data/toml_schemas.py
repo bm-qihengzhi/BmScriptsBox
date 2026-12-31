@@ -107,6 +107,7 @@ class ScriptModel(BaseModel):
     source: str = "modelscope"
     repo_id: str = Field(min_length=1)
     files: List[str] = Field(default_factory=lambda: ["*"])
+    revision: str = ""
 
     @field_validator('source')
     @classmethod
@@ -171,6 +172,8 @@ class ScriptRuntime(BaseModel):
     entry: str = Field(min_length=1)
     terminal: str = "always"
     concurrency: Literal["single", "forward"] = "single"
+    # Python 发行版：embed=官方 embeddable 精简版（默认）；full=完整 CPython（含 headers/libs，可编译扩展）
+    python_dist: Literal["embed", "full"] = "embed"
     binaries: List[ScriptBinary] = Field(default_factory=list)
 
     @field_validator("concurrency", mode="before")
@@ -527,10 +530,31 @@ class ScriptParamsForm(BaseModel):
     enabled: bool = True   # 声明：交互式运行本脚本时，盒子先生成参数表单让用户填写
 
 
+# --- 5.10 脚本兼容性声明 ([bmscriptsbox.compat]) ---
+class ScriptCompat(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    box_version: str = ""   # 要求的最低盒子版本，如 ">=2.4.3"；不满足时拒绝安装
+    notes: str = ""         # 运行条件说明（自由文案），安装时展示给用户确认
+
+    @field_validator('box_version')
+    @classmethod
+    def check_box_version(cls, v: str) -> str:
+        text = str(v or '').strip()
+        if not text:
+            return ''
+        try:
+            from packaging.specifiers import SpecifierSet
+            SpecifierSet(text)
+        except Exception:
+            raise BmError('config.version.invalid', version=text)
+        return text
+
+
 # --- 6. 顶层根模型 ---
 class ScriptTomlConfig(BaseModel):
     info: ScriptInfo
     runtime: ScriptRuntime
+    compat: ScriptCompat = Field(default_factory=ScriptCompat)
     triggers: Optional[TriggersConfig] = None
     inputs: List[IOParam] = Field(default_factory=list)
     outputs: List[IOParam] = Field(default_factory=list)

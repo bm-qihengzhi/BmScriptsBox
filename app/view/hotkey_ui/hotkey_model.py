@@ -9,7 +9,7 @@ from typing import List, Optional
 
 
 from app.data import ProjectGlobal, ScriptDatabase, ScriptEntity
-from app.servers.monitor import HotkeyManager, canonical_hotkey, get_wake_hotkey
+from app.servers.monitor import get_hotkey_manager, canonical_hotkey, get_wake_hotkey
 from app.utils import BmError
 from app.utils.pinyin_search import PinyinSearchIndex
 
@@ -19,7 +19,7 @@ class HotkeyModel:
 
     def __init__(self):
         self.db = ScriptDatabase()
-        self.hotkey_manager = HotkeyManager()
+        self.hotkey_manager = get_hotkey_manager()
         self._search_index = PinyinSearchIndex()
 
     def load_scripts(self) -> List[ScriptEntity]:
