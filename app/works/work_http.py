@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 SPDX-License-Identifier: LicenseRef-Commons-Clause
 """
 import threading
-from PySide6.QtCore import QThread
+from PySide6.QtCore import QCoreApplication, QThread
 
 from app.servers.http_local import FlaskServer, FlaskSignals
 from app.utils import BM_LOG
@@ -18,12 +18,34 @@ class FlaskWork(QThread):
         self.flask_service = FlaskServer(port=get_http_port())
         self.signals = FlaskSignals()
         self._is_running = True
+        self._bind_to_gui_thread()
 
         # 转发Flask服务的信号到主线程（单一 execute_script_request 通道，携带 LaunchContext）
         self.flask_service.signals.show_notify.connect(self.signals.show_notify)
         self.flask_service.signals.execute_script_request.connect(self.execute_script_handler)
-        self.flask_service.signals.execute_script_request.connect(
-            lambda ctx: self.signals.execute_script_request.emit(ctx))
+        self.flask_service.signals.execute_script_request.connect(self._forward_execute_request)
+
+    def _bind_to_gui_thread(self):
+        """把本对象及信号对象归位到 GUI 线程。
+
+        2.4.1 起延迟服务在普通后台线程（无 Qt 事件循环）里构造 FlaskWork，
+        对象亲和到该线程后，所有排队信号都投递到永远不跑的事件队列里：
+        右键/HTTP 触发后脚本不会启动，且 RUNNING_SCRIPTS 占用不释放，
+        再次触发永远提示「脚本正在运行中」。
+        """
+        app = QCoreApplication.instance()
+        if app is None:
+            return
+        gui_thread = app.thread()
+        if self.thread() is gui_thread:
+            return
+        if self.parent() is None:
+            self.moveToThread(gui_thread)
+        self.signals.moveToThread(gui_thread)
+        self.flask_service.signals.moveToThread(gui_thread)
+
+    def _forward_execute_request(self, ctx):
+        self.signals.execute_script_request.emit(ctx)
 
     def run(self):
         """在线程中运行Flask服务器"""
